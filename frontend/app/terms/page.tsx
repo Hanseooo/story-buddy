@@ -12,7 +12,7 @@ export default function TermsOfService() {
 
       <div className="max-w-3xl mx-auto mt-12 bg-surface rounded-3xl p-8 sm:p-12 shadow-sm border border-primary/10">
         <h1 className="font-display text-4xl sm:text-5xl font-extrabold text-primary mb-6">Terms of Service</h1>
-        <p className="text-foreground/70 mb-10 text-lg">Last updated: October 2026</p>
+        <p className="text-foreground/70 mb-10 text-lg">Last updated: December 2026</p>
 
         <div className="space-y-10 text-foreground/80 leading-relaxed">
           <section>
@@ -28,6 +28,10 @@ export default function TermsOfService() {
             <ul className="list-disc pl-5 space-y-3">
               <li><strong>The Gatekeeper Role:</strong> Teachers must manually review and approve every completed storybook. A book cannot enter the classroom gallery or be downloaded as a PDF until the teacher approves it.</li>
               <li><strong>Account Management:</strong> Teachers manage student nicknames and passwords and are responsible for deleting student accounts upon guardian request.</li>
+              <li>
+                <strong>Teacher Agreement:</strong> Before using the teacher side, each teacher accepts the teacher agreement. Version 1 reads:
+                <blockquote className="mt-3 border-l-4 border-primary/20 pl-4">Stories and books belong to the student who wrote the story. As a teacher I use them only to teach and review within my classroom. I will not post, send, print for distribution, publish, enter into a contest or use in research any student&apos;s story or book without written permission from the student&apos;s parent or guardian and the student&apos;s agreement. If it is shared with permission, I will credit the student as agreed and not change their words. I will not sign in to a student&apos;s account to obtain copies. I will delete copies I hold when the student or parent asks.</blockquote>
+              </li>
             </ul>
           </section>
 
@@ -42,7 +46,7 @@ export default function TermsOfService() {
 
           <section>
             <h2 className="font-display text-2xl font-bold text-primary mb-4">4. Ownership</h2>
-            <p>Students own their original stories. Once a teacher approves a storybook, the child and their classmates can read it in the classroom gallery and download it as a PDF. Approval allows classroom reading and downloading; it does not transfer ownership of the story. Story Buddy does not store the PDF or offer public sharing links. A copy saved outside the classroom cannot be removed by later withdrawing approval or deleting the book.</p>
+            <p>Students own their original stories. Once a teacher approves a storybook, the child and their classmates can read it in the classroom gallery and download it as a PDF. Approval allows classroom reading and downloading; it does not transfer ownership of the story. Story Buddy does not store the PDF or offer public sharing links. A copy saved outside the classroom cannot be removed by later withdrawing approval or deleting the book. Story Buddy cannot prevent screenshots or photos of a screen.</p>
           </section>
         </div>
       </div>

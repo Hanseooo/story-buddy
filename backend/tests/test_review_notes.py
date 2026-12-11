@@ -55,7 +55,11 @@ def boundary():
         return query
     sb.table.side_effect = table
     sb.rpc.return_value.execute.return_value.data = {"status": 200, "note": NOTE}
-    with patch("app.auth.get_supabase_client", return_value=sb), \
+    # The auth dependency also asks whether the teacher accepted the agreement (ADR-088). It gets
+    # its own client so that `sb.rpc` keeps meaning the note function.
+    auth = MagicMock(auth=sb.auth, table=sb.table)
+    auth.rpc.return_value.execute.return_value.data = True
+    with patch("app.auth.get_supabase_client", return_value=auth), \
          patch("app.review_notes.get_supabase_client", return_value=sb):
         yield TestClient(app), sb
 

@@ -12,7 +12,7 @@ export default function PrivacyPolicy() {
 
       <div className="max-w-3xl mx-auto mt-12 bg-surface rounded-3xl p-8 sm:p-12 shadow-sm border border-primary/10">
         <h1 className="font-display text-4xl sm:text-5xl font-extrabold text-primary mb-6">Privacy Policy</h1>
-        <p className="text-foreground/70 mb-10 text-lg">Last updated: October 2026</p>
+        <p className="text-foreground/70 mb-10 text-lg">Last updated: December 2026</p>
 
         <div className="space-y-10 text-foreground/80 leading-relaxed">
           <section>
@@ -28,8 +28,8 @@ export default function PrivacyPolicy() {
             <h2 className="font-display text-2xl font-bold text-primary mb-4">2. How We Protect and Process Data</h2>
             <ul className="list-disc pl-5 space-y-3">
               <li><strong>Strict Privacy by Design:</strong> Sensitive identity details—phone numbers, addresses, email addresses, credit card numbers, and Philippine ID numbers—are automatically removed from stories before they&apos;re saved or turned into a picture book. A child&apos;s first name stays in their story. This keeps their personal information safe while preserving what they wrote.</li>
-              <li><strong>Classroom Isolation:</strong> Student data is locked to their specific classroom and account using strict database rules. Only the student and their teacher can see their work. There is absolutely no public sharing mode.</li>
-              <li><strong>AI Processing:</strong> To turn stories into picture books, the redacted text is processed securely by our AI partners (OpenRouter, fal.ai) to generate the pictures. All infrastructure is hosted securely in the Singapore region.</li>
+              <li><strong>Classroom Isolation:</strong> Student data is locked to their specific classroom and account using strict database rules. A student&apos;s work can be seen by the student, their teacher, classmates once the teacher approves the book, and authorized project researchers, who can also see stories that failed or were not approved. There is absolutely no public sharing mode.</li>
+              <li><strong>AI Processing:</strong> To turn stories into picture books, the redacted text is processed securely by our AI partners (OpenRouter, fal.ai) to generate the pictures.</li>
             </ul>
           </section>
 

@@ -317,7 +317,8 @@ while native Auth and hosted compatibility remain release prerequisites.
 ### State and lifecycle (OD-01)
 
 Migration `supabase/migrations/0021_account_onboarding.sql` adds protected nonnegative bigint
-`password_reset_version` and `password_completed_version`, with completed <= reset, plus nullable
+`password_reset_version` and `password_completed_version`, with completed <= reset (the reset date,
+`password_reset_at`, is in `story-rights.md` US-04), plus nullable
 `introduction_dismissed_at`. Required change is completed < reset, never a separate boolean/JWT claim.
 Existing accounts default to 0/0. New students are provisioned banned, upserted at 1/0 with correct
 student membership, then unbanned. Profile-write failure cannot expose the temporary teacher profile.

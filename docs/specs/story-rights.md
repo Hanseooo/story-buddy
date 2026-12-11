@@ -1,6 +1,8 @@
 # Story rights: teacher agreement and password reset date
 
-**Date:** 2026-12-11 · **Status:** Ready for owner approval (not approved, not built) ·
+**Date:** 2026-12-11 · **Status:** Built on `feat/story-rights` (2026-12-12), not deployed. Checked on a local Supabase stack:
+unit and database tests, lint, build, and browser journeys for AC-01 to AC-04, AC-07, AC-08, AC-11,
+AC-16, AC-17, AC-21 and AC-22. Hosted Supabase is untouched ·
 **Research:** `.scratch/ptd-story-rights/research.md` (not legal advice)
 
 ## Purpose and scope
@@ -53,14 +55,14 @@ stories and there is a record that I agreed.
 
 **Screen.** A page of its own, not a popup, following the student change-password pattern. It shows
 a short plain summary, the full text, links to the terms and privacy pages, an unticked checkbox,
-**Agree and continue**, and **Sign out**. There is no "don't show again".
+**Agree and continue**, and **Log out**. There is no "don't show again".
 
 - AC-01. A new teacher who finishes signup lands on the agreement page before any other teacher page.
 - AC-02. An existing teacher without an acceptance lands on it at their next teacher page.
 - AC-03. **Agree and continue** is disabled until the box is ticked, and while saving.
 - AC-04. After agreeing, the teacher continues to the page they asked for, or `/classroom`. Later
   logins do not show the agreement page for the same version.
-- AC-05. **Sign out** signs out and records nothing. Closing the tab or pressing Escape records
+- AC-05. **Log out** signs out and records nothing. Closing the tab or pressing Escape records
   nothing.
 - AC-06. The page has loading, load-error with retry, saving and save-error states. A failed save
   keeps the teacher on the page with the box still ticked.
@@ -77,7 +79,8 @@ who agreed to what and when.
 
 **Proposed design.** One table holds agreement versions (version, text, SHA-256 of the text). A
 second holds acceptances (teacher, version, SHA-256, server time). The version table is the single
-source of the text: the page displays what is stored. A new version is a new migration. Clients
+source of the text: the page displays what is stored. A new version is a new migration, which also
+updates the quoted text on the terms page and its test (AC-27). Clients
 cannot insert, change or delete either table directly; acceptance goes through the backend. No IP
 address or user agent is stored.
 
@@ -110,6 +113,8 @@ Enforcement is at three places. This follows the student password gate (ADR-073,
 
 Allowed while not accepted: the agreement page and its two operations (read the current text,
 accept), sign out, the existing password change operation, and the public terms and privacy pages.
+`GET /me/onboarding` also stays open, as before this change; it returns only the caller's own
+onboarding state, no student data.
 Everything else on the teacher side is blocked, including classrooms, roster, books, review,
 settings and `/welcome`.
 
@@ -129,6 +134,7 @@ settings and `/welcome`.
 | New version released while a teacher has a page open | Backend requests are refused and the next navigation shows the agreement. Until then an open page may show empty lists | AC-11, AC-16, AC-17 |
 | Image link issued before the block | Works until it expires, at most one hour (as ADR-078) | Rollout |
 | Student work submitted while the teacher is not accepted | Runs as usual and waits for review | AC-19 |
+| Student who must change their password opens `/welcome` | Sent to change password, as on every other gated page (`/welcome` joined the middleware matcher for the teacher block) | AC-19 |
 
 ## US-04 · See when my password was reset
 
@@ -169,7 +175,7 @@ As a parent or panelist, I want the public pages to match the product, so that I
 screens. Existing precedents are `backend/tests/test_onboarding.py`,
 `test_onboarding_database.py`, `test_rls_isolation.py` and the middleware unit tests. Database tests
 need a local Supabase and do not run in CI, so their output must be shown from a local run.
-Verification has not been run.
+Results from the local run are in the status line above.
 
 **Rollout:** the migration (next number `0035`) is hand-run. Once it is applied, every teacher is
 gated, so apply it and deploy backend and frontend together, outside any demo. Roll back by restoring
@@ -181,8 +187,7 @@ path would leave stories readable (AC-20).
 
 ## Open decisions, readiness and sources
 
-**Before building:** the owner approves this spec and accepts a new `ADR-088` (new tables, new
-access gate). ADR-088 is not written yet.
+**Before building:** done. The owner approved this spec and accepted ADR-088 (2026-12-12).
 
 **Outside the build, does not block a demo:** an adviser reads the agreement text, and the questions
 in section 7 of the research file.
