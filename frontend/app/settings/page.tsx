@@ -252,6 +252,16 @@ export default function TeacherSettingsPage() {
         </form>
       </section>
 
+      <section className="bg-surface border border-primary/15 rounded-2xl p-6 mb-6">
+        <h2 className="font-bold text-foreground mb-1">Teacher agreement</h2>
+        <Link
+          href="/teacher-agreement"
+          className="inline-flex items-center min-h-11 text-sm font-bold text-primary underline rounded focus-visible:outline-secondary focus-visible:outline-3 focus-visible:outline-offset-3"
+        >
+          Read the teacher agreement
+        </Link>
+      </section>
+
       {/* Account deletion — named, not shipped */}
       <section className="bg-surface border border-primary/15 rounded-2xl p-6 opacity-60">
         <h2 className="font-bold text-foreground mb-1">Delete account</h2>

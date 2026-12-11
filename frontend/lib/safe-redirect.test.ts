@@ -11,3 +11,8 @@ describe("safe — §9 test 5", () => {
   it("rejects a relative path with no leading slash", () =>
     expect(safe("evil.com")).toBeNull());
 });
+
+describe("safe — paths a browser turns into another site", () => {
+  it("rejects a backslash after the slash", () => expect(safe("/\\evil.com")).toBeNull());
+  it("rejects a tab between the slashes", () => expect(safe("/\t/evil.com")).toBeNull());
+});

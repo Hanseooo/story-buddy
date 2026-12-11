@@ -15,6 +15,17 @@ export function guardOnboarding(pathname: string, userId: string, profile: {
   return null;
 }
 
+// ADR-088: `acceptedRole` is what auth_role() returned. It is null until the teacher has
+// accepted the current agreement, and also when the lookup failed.
+export function guardTeacherAgreement(
+  pathname: string, role: string | undefined, acceptedRole: string | null,
+): string | null {
+  if (role !== "teacher" || acceptedRole === "teacher" || pathname === "/teacher-agreement") return null;
+  const keepsNext = pathname.startsWith("/classroom") || pathname === "/settings";
+  const next = keepsNext ? safe(pathname) : null;
+  return next ? `/teacher-agreement?next=${next}` : "/teacher-agreement";
+}
+
 // ponytail: exported for unit tests — avoids Edge runtime in jsdom
 export function guardRequest(
   pathname: string,
@@ -30,7 +41,8 @@ export function guardRequest(
       pathname === "/settings" ||
       pathname.startsWith("/annotate") ||
       pathname.startsWith("/adjudicate") ||
-      pathname.startsWith("/research/metrics/")) &&
+      pathname.startsWith("/research/metrics/") ||
+      pathname === "/teacher-agreement") &&
     !userId
   )
     return `/login?next=${safe(pathname) ?? ""}`;
@@ -53,12 +65,17 @@ export async function middleware(request: NextRequest) {
   // Fail closed: error or missing user → treat as unauthenticated (spec §4)
   const userId = error || !user ? null : user.id;
   let onboardingRedirect: string | null = null;
+  let teacherRedirect: string | null = null;
   if (userId) {
     const { data, error: profileError } = await supabase.from("profiles")
       .select("role, password_reset_version, password_completed_version").eq("id", userId).single();
     onboardingRedirect = guardOnboarding(request.nextUrl.pathname, userId, profileError ? null : data);
+    if (!profileError && data?.role === "teacher") {
+      const { data: acceptedRole, error: roleError } = await supabase.rpc("auth_role");
+      teacherRedirect = guardTeacherAgreement(request.nextUrl.pathname, data.role, roleError ? null : acceptedRole);
+    }
   }
-  const redir = onboardingRedirect ?? guardRequest(request.nextUrl.pathname, userId);
+  const redir = onboardingRedirect ?? teacherRedirect ?? guardRequest(request.nextUrl.pathname, userId);
   if (redir) {
     const response = NextResponse.redirect(new URL(redir, request.url));
     client.response.cookies.getAll().forEach((cookie) => response.cookies.set(cookie));
@@ -84,5 +101,7 @@ export const config = {
     "/adjudicate/:path*",
     "/research/metrics",
     "/research/metrics/:path*",
+    "/teacher-agreement",
+    "/welcome",
   ],
 };
