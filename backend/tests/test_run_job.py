@@ -305,6 +305,9 @@ class _FakeReviewConn:
     def execute(self, sql: str, params=None):
         if "advisory_lock" in sql:
             row = {"locked": True}
+        elif "_review_pending" in sql:
+            # `assert_current`: an active author and no undecided review.
+            row = {**self.job, "_author_active": True, "_review_pending": False}
         elif "from jobs" in sql:
             row = self.job
         elif "from profiles" in sql:
