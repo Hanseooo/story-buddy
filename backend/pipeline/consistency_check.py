@@ -7,6 +7,8 @@ means *unchecked*, and the page still ships (ADR-010, ADR-025).
 """
 import base64
 import logging
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 
 from pydantic import BaseModel, Field
 
@@ -232,13 +234,27 @@ def judge_attempt(
         )
         return None, None
 
+    def identity_of(name: str, ref: str) -> tuple[SceneVerdict, str]:
+        return _identity_verdict(name, [_data_uri(_image(storage, ref)), scene_uri], judge_choice)
+
+    def composition_of() -> SceneConstraintVerdict:
+        return judge(
+            SCENE_CONSTRAINT_PROMPT.format(constraints=constraint_prompt),
+            [scene_uri],
+            SceneConstraintVerdict,
+        )
+
+    # No call reads another's answer, so they run together (run-timing spec AC-19). Each gets its
+    # own copy of the context, so the fence, the event sink and the job scope reach it. Leaving
+    # the `with` waits for all of them; results are then read in subject order as before.
+    with ThreadPoolExecutor(max_workers=len(subjects) + 1) as pool:
+        identity_futures = [pool.submit(copy_context().run, identity_of, name, ref) for name, ref in subjects]
+        composition_future = pool.submit(copy_context().run, composition_of)
+
     identity: list[tuple[SceneVerdict, str]] | None = []
     if subjects:
         try:
-            identity = [
-                _identity_verdict(name, [_data_uri(_image(storage, ref)), scene_uri], judge_choice)
-                for name, ref in subjects
-            ]
+            identity = [future.result() for future in identity_futures]
         except Exception:
             log.warning(
                 "consistency_check: identity judge/Storage failed for %s",
@@ -248,11 +264,7 @@ def judge_attempt(
             identity = None
 
     try:
-        composition = judge(
-            SCENE_CONSTRAINT_PROMPT.format(constraints=constraint_prompt),
-            [scene_uri],
-            SceneConstraintVerdict,
-        )
+        composition = composition_future.result()
     except Exception:
         log.warning(
             "consistency_check: scene-constraint judge failed for %s",

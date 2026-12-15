@@ -610,7 +610,7 @@ def test_checkpointed_scene_flag_projects_private_hold_and_reload(monkeypatch, h
                         checks.append(schema.__name__)
                         if schema is SceneConstraintVerdict:
                             return schema(differences_observed="action differs", contradictions=[Contradiction(
-                                subject="dog", required="walking", observed="sitting")] if len(checks) == 2 else [])
+                                subject="dog", required="walking", observed="sitting")] if checks.count("SceneConstraintVerdict") == 1 else [])
                         return schema(differences_observed="none", same_character=True)
                     monkeypatch.setattr("pipeline.consistency_check.judge", fresh_judge)
                     monkeypatch.setattr("pipeline.output_mod.classify_image_primary",

@@ -644,6 +644,19 @@ def test_regenerate_sparse_text_only_cast_uses_its_own_axes(reason, expected_cla
     assert result["scenes"][0].attempts[-1].prompt == sent
 
 
+def _per_subject_judge(state, identity_by_char: dict, composition):
+    """Each subject's verdicts in its own order; identity and constraint calls run together, so
+    the order across subjects is not defined. The prompt names the subject."""
+    from pipeline.consistency_check import JUDGE_PROMPT
+
+    queues = {JUDGE_PROMPT.format(name=c.name): list(identity_by_char[c.char_id])
+              for c in state.characters if c.char_id in identity_by_char}
+
+    def answer(prompt, images, schema, **kwargs):
+        return composition if schema is SceneConstraintVerdict else queues[prompt].pop(0)
+    return answer
+
+
 @pytest.mark.parametrize("failing_id, expected_clause", [
     ("c0", "For the character in reference Image 1: match the reference's exact colours: short hair"),
     ("c1", "For the character in reference Image 2: match the reference's exact colours: red hair tie"),
@@ -679,7 +692,8 @@ def test_captured_identity_attribution_survives_checkpoint_and_targets_retry(fai
 
     with (
         patch("pipeline.consistency_check.get_supabase_client", return_value=check_storage),
-        patch("pipeline.consistency_check.judge", side_effect=[*first, composition, clean, clean, composition]),
+        patch("pipeline.consistency_check.judge", side_effect=_per_subject_judge(
+            state, {"c0": [first[0], clean], "c1": [first[1], clean]}, composition)),
         patch("pipeline.generate_scene.get_supabase_client", return_value=draw_storage),
         patch("pipeline.generate_scene.get_signed_url", side_effect=lambda path: f"https://example.invalid/{path}"),
         patch("pipeline.generate_scene.edit_image", return_value=b"fixture") as draw,
