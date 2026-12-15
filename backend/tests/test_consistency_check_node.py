@@ -1769,3 +1769,19 @@ def test_together_the_same_answers_give_the_same_attempt():
     assert attempts[0].passed is False
     assert attempts[0].failure_reasons == [FailureReason.wrong_colour, FailureReason.wrong_species]
     assert attempts[0].vlm_verdict.differences_observed == "Ana: Ana\nBo: Bo"
+
+
+def test_together_every_judge_call_logs_the_job_id(caplog, judge_settings):
+    """AC-22: timing lines from the added threads still carry the job."""
+    import providers
+    caplog.set_level(logging.INFO, logger="providers")
+    factory, _ = _routes(_qwen_answers)
+    with patch("providers.OpenAI", side_effect=factory), \
+         patch("pipeline.consistency_check.get_supabase_client", return_value=_supabase_returning_path_bytes()), \
+         providers.job_scope("job-7"):
+        judge_attempt("job-7/s0-1.png", [("Ana", "job-7/ref-c0.png"), ("Bo", "job-7/ref-c1.png")], "p")
+
+    lines = [r.getMessage() for r in caplog.records
+             if r.name == "providers" and r.getMessage().startswith("provider_call")]
+    assert len(lines) == 3
+    assert all("job_id=job-7 " in line and "kind=judge " in line for line in lines)
