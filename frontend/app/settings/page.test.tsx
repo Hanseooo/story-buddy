@@ -89,3 +89,11 @@ describe("Teacher settings — display name", () => {
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   });
 });
+
+describe("Teacher settings — agreement", () => {
+  it("links to the accepted agreement", async () => {
+    render(<TeacherSettingsPage />);
+    await screen.findByRole("heading", { name: /account settings/i });
+    expect(screen.getByRole("link", { name: "Read the teacher agreement" })).toHaveAttribute("href", "/teacher-agreement");
+  });
+});

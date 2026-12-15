@@ -296,3 +296,33 @@ it("marks the chosen category with aria-pressed and counts only the visible avat
   expect(screen.getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "false");
   expect(screen.getByRole("radio", { name: "Avatar 1 of 6" })).toBeDefined();
 });
+
+describe("Settings — last password reset", () => {
+  function profileAnswers(answer: { data: object | null; error?: { message: string } }) {
+    mockFrom.mockReturnValue({ select: () => ({ eq: () => ({ single: async () => answer }) }) });
+  }
+  const row = { avatar_id: null, display_nickname: "Mia" };
+
+  it("states the date, with no way to dismiss it", async () => {
+    profileAnswers({ data: { ...row, password_reset_at: "2026-12-11T12:00:00+00:00" } });
+    render(<SettingsPage />);
+    const line = await screen.findByText("Your teacher last reset your password on 11 December 2026.");
+    expect(line.querySelector("button")).toBeNull();
+    expect(screen.queryByRole("button", { name: /dismiss|close|got it/i })).toBeNull();
+  });
+
+  it("says nothing when no reset is recorded", async () => {
+    profileAnswers({ data: { ...row, password_reset_at: null } });
+    render(<SettingsPage />);
+    await screen.findByText("Your letter");
+    await screen.findByText("M");
+    expect(screen.queryByText(/last reset/i)).toBeNull();
+  });
+
+  it("says it could not check and keeps settings usable", async () => {
+    profileAnswers({ data: null, error: { message: "x" } });
+    render(<SettingsPage />);
+    expect(await screen.findByText("We couldn't check when your password was last reset.")).toBeDefined();
+    expect(screen.getByRole("button", { name: /save password/i })).toBeEnabled();
+  });
+});

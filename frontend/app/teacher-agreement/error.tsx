@@ -1,0 +1,18 @@
+"use client";
+
+import { useEffect } from "react";
+
+export default function AgreementError({ error, unstable_retry }: {
+  error: Error & { digest?: string }; unstable_retry: () => void;
+}) {
+  useEffect(() => {
+    console.error("Teacher agreement error caught:", error);
+  }, [error]);
+
+  return <main className="mx-auto max-w-xl p-8 text-center">
+    <h1 className="font-display text-2xl font-extrabold mb-4">We couldn&apos;t load the teacher agreement</h1>
+    <p className="mb-6">Check your connection and try again.</p>
+    <button onClick={() => unstable_retry()} className="min-h-11 rounded-xl bg-primary px-6 font-bold text-on-primary focus-visible:outline-secondary focus-visible:outline-3 focus-visible:outline-offset-3">Try again</button>
+    <form action="/auth/signout" method="post" className="mt-4"><button className="min-h-11 px-6 font-bold text-primary rounded-lg focus-visible:outline-secondary focus-visible:outline-3 focus-visible:outline-offset-3">Log out</button></form>
+  </main>;
+}

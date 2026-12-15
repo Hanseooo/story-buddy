@@ -25,3 +25,7 @@ data/judge/
 *.log
 .worktrees/
 brag-output*/
+
+# Supabase CLI link state (project ref, pooler URL)
+supabase/.temp/
+supabase/.branches/

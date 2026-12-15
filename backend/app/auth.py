@@ -30,7 +30,21 @@ def get_current_user(request: Request, authorization: str | None = Header(None))
                 raise HTTPException(403, "account_unavailable")
             if completed < reset:
                 raise HTTPException(403, "password_change_required")
+        if profile.get("role") == "teacher" and request.url.path != "/me/teacher-agreement":
+            _require_teacher_agreement(result.user.id)
     return result.user
+
+
+def _require_teacher_agreement(user_id) -> None:
+    """ADR-088: anything but a confirmed acceptance, a failed lookup included, is refused."""
+    try:
+        accepted = get_supabase_client().rpc(
+            "teacher_agreement_accepted", {"p_user_id": str(user_id)}
+        ).execute().data
+    except Exception:
+        accepted = None
+    if accepted is not True:
+        raise HTTPException(403, "teacher_agreement_required")
 
 
 def require_teacher(user=Depends(get_current_user)) -> dict:

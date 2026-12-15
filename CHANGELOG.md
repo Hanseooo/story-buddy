@@ -14,6 +14,25 @@ instead of repeating it.
 
 ---
 
+## Story rights: teacher agreement and reset date · 2026-12-12
+
+Branch `feat/story-rights`, PR number pending. Spec `docs/specs/story-rights.md`, ADR-088.
+
+**Deploy:** apply `0035` by hand and ship backend and frontend together. Once applied, every teacher
+is gated until they accept. Rollback: re-run `auth_role()` from `0021` and redeploy the previous
+backend and frontend.
+
+### Code
+
+- **Migration `0035`.** Agreement versions and acceptances, a teacher clause in `auth_role()`, and
+  `profiles.password_reset_at`.
+- **Backend.** Unaccepted teachers get `403 teacher_agreement_required`. New
+  `POST /me/teacher-agreement`.
+- **Frontend.** New `/teacher-agreement` page and middleware redirect, a reread link in teacher
+  settings, the last reset date in student settings, and updated terms and privacy pages.
+
+---
+
 ## UI audit round 2, batch 5: Books responsive and polish · 2026-11-26
 
 Branch `fix/ui-audit-2`, PR number pending. Ticket `.scratch/ui-audit/issues/06-books-responsive-polish.md`.

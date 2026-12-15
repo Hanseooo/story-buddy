@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { guardRequest, guardOnboarding } from "./middleware";
+import { guardRequest, guardOnboarding, guardTeacherAgreement } from "./middleware";
 
 const UUID_A = "00000000-0000-0000-0000-000000000001";
 const UUID_B = "00000000-0000-0000-0000-000000000002";
@@ -16,6 +16,25 @@ describe("current profile onboarding gate", () => {
     expect(guardOnboarding(`/s/${UUID_A}`, UUID_A,
       { role: "student", password_reset_version: 0, password_completed_version: 0 })).toBeNull();
     expect(guardOnboarding("/settings", UUID_A, { role: "teacher" })).toBeNull();
+  });
+});
+
+describe("guardTeacherAgreement", () => {
+  it.each([
+    ["/classroom", "/teacher-agreement?next=/classroom"],
+    ["/classroom/abc/books", "/teacher-agreement?next=/classroom/abc/books"],
+    ["/settings", "/teacher-agreement?next=/settings"],
+    ["/", "/teacher-agreement"],
+    ["/welcome", "/teacher-agreement"],
+    ["/annotate", "/teacher-agreement"],
+    ["/teacher-agreement", null],
+  ])("sends an unaccepted teacher on %s to %s", (path, target) => {
+    expect(guardTeacherAgreement(path, "teacher", null)).toBe(target);
+    expect(guardTeacherAgreement(path, "teacher", "teacher")).toBeNull();
+  });
+  it("leaves other roles alone", () => {
+    expect(guardTeacherAgreement("/classroom", "student", null)).toBeNull();
+    expect(guardTeacherAgreement("/annotate", "researcher", null)).toBeNull();
   });
 });
 
@@ -37,6 +56,10 @@ describe("guardRequest — unauthenticated protected routes", () => {
 
   it("unauthenticated /settings → /login?next=/settings", () => {
     expect(guardRequest("/settings", null)).toBe("/login?next=/settings");
+  });
+
+  it("unauthenticated /teacher-agreement → /login?next=/teacher-agreement", () => {
+    expect(guardRequest("/teacher-agreement", null)).toBe("/login?next=/teacher-agreement");
   });
 });
 

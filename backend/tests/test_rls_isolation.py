@@ -74,6 +74,7 @@ def _profile(
     nickname=None,
     display_nickname=None,
     display_name=None,
+    agreement: bool = True,
 ):
     conn.execute(
         "INSERT INTO profiles"
@@ -81,6 +82,14 @@ def _profile(
         " VALUES (%s, %s, %s, %s, %s, %s)",
         (uid, role, classroom_id, nickname, display_nickname, display_name),
     )
+    if role == "teacher" and agreement:
+        # "teacher" in these tests means one who accepted the current agreement (ADR-088).
+        conn.execute(
+            "INSERT INTO teacher_agreement_acceptances (teacher_id, version, body_sha256)"
+            " SELECT %s, version, body_sha256 FROM teacher_agreement_versions"
+            " ORDER BY version DESC LIMIT 1",
+            (uid,),
+        )
 
 
 def _classroom(conn, owner_id: uuid.UUID, code: str, name: str) -> uuid.UUID:

@@ -28,6 +28,10 @@ export default function SettingsPage() {
   const [avatarMessage, setAvatarMessage] = useState("");
   const [activeCategory, setActiveCategory] = useState<CategoryId>("all");
 
+  // When the teacher last reset the password (story-rights US-04). Null: nothing to show.
+  const [resetAt, setResetAt] = useState<string | null>(null);
+  const [resetUnknown, setResetUnknown] = useState(false);
+
   // Password state
   const [currentPassword, setCurrentPassword] = useState("");
   const [password, setPassword] = useState("");
@@ -48,11 +52,13 @@ export default function SettingsPage() {
     if (!profileId) return;
     supabase
       .from("profiles")
-      .select("avatar_id, display_nickname")
+      .select("avatar_id, display_nickname, password_reset_at")
       .eq("id", profileId)
       .single()
-      .then(({ data }) => {
+      .then(({ data, error }) => {
+        setResetUnknown(Boolean(error));
         if (data) {
+          setResetAt(data.password_reset_at ?? null);
           setAvatarId(data.avatar_id ?? null);
           setNickname(data.display_nickname ?? "");
         }
@@ -281,6 +287,18 @@ export default function SettingsPage() {
             >
               {message}
             </div>
+          )}
+
+          {resetAt && (
+            <p className="text-sm font-bold text-foreground mb-2">
+              Your teacher last reset your password on{" "}
+              {new Date(resetAt).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })}.
+            </p>
+          )}
+          {resetUnknown && (
+            <p className="text-sm font-bold text-foreground mb-2">
+              We couldn&apos;t check when your password was last reset.
+            </p>
           )}
 
           <p className="text-sm font-medium text-foreground/70 mb-4">
