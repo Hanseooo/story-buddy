@@ -1,6 +1,6 @@
 # Run timing: measure a story's time and remove the free waste
 
-**Date:** 2026-12-11 · **Status:** Draft (test seam not confirmed; not built) ·
+**Date:** 2026-12-11 · **Status:** Draft (OD-01 decided 2026-12-15; US-04 and US-05 built, not shipped) ·
 **Research:** `.scratch/ptd-pipeline-speed/issues/01-audit-run-time.md`
 
 ## Purpose and scope
@@ -123,7 +123,7 @@ slowest one rather than all of them in turn.
 
 ## Verification
 
-**Proposed test seams, awaiting confirmation:** for US-02 and AC-14, call the public provider
+**Test seams (OD-01, confirmed by the owner 2026-12-15):** for US-02 and AC-14, call the public provider
 functions with the model clients faked, and read the captured log records. For AC-15 to AC-23, run the
 existing nodes and the staleness check with provider calls faked. Precedents:
 `backend/tests/test_providers.py`, `test_char_bible_node.py`, `test_consistency_check_node.py`,
@@ -132,7 +132,7 @@ Verification has not been run.
 
 ## Open decisions and sources
 
-- **OD-01. Test seams** for US-02, US-04 and US-05. Blocks marking this spec Ready.
+- **OD-01. Test seams** for US-02, US-04 and US-05. Decided 2026-12-15: the seams under Verification.
 - **OD-02. Which further fixes to build** (redraw rules, image settings, parallel pages). Waits for
   US-01 and US-02 results. Candidates are in the audit
   file. This is ticket `02` of `.scratch/ptd-pipeline-speed/`.

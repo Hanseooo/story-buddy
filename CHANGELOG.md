@@ -14,6 +14,40 @@ instead of repeating it.
 
 ---
 
+## Run timing, part 2: remove repeated work and run independent calls together · 2026-12-15
+
+Branch `feat/run-timing-speedups`, PR number pending. Spec `docs/specs/run-timing.md` (US-04,
+US-05), plan `docs/specs/plans/2026-12-15-run-timing-speedups.md`. Not to merge before the part 1
+baseline is in `.scratch/ptd-pipeline-speed/issues/01-audit-run-time.md`.
+
+**Deploy:** backend and worker only. No migration. Before deploying, the owner checks the worker's
+memory headroom (AC-13, ADR-032). Rollback: redeploy the previous worker.
+
+### Code
+
+- **`moderation_hold.assert_current`.** One query instead of three; refuses the same cases.
+- **`providers.py`.** Inside a job, model and fal clients are built once per setting, and images the
+  job uploaded or downloaded are kept for judging. Every fal event reaches the sink under one lock.
+- **`consistency_check`.** Each subject's identity check and the scene-constraint check run together.
+- **`char_bible`.** Different characters' references are drawn together; one character's redraws
+  stay in order.
+- **Worker.** `run_worker.preload()` loads the pipeline and spaCy in the parent before forking.
+
+### Costs
+
+- After one identity check fails, the other subjects' checks still run (serial code skipped them).
+- The job process holds every image it touched until the job ends.
+- A call `_bounded` abandons keeps one connection of the shared client busy until it ends.
+
+### Checks
+
+- `uv run ruff check .` clean. `uv run pytest`: 1759 passed, 186 skipped, 6 failed (the documented
+  `test_pdf_export.py` WeasyPrint failures on Windows).
+- Unverified: `tests/test_staleness_check.py` (AC-16) skips without `TEST_MODERATION_DB_URL`; AC-13
+  needs the Linux worker.
+
+---
+
 ## Run timing, part 1: measure a story's time · 2026-12-15
 
 Branch `feat/run-timing-measurement`, PR #150. Spec `docs/specs/run-timing.md` (US-01 to
