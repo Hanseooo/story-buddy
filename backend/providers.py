@@ -46,6 +46,7 @@ def check_generation_fence() -> None:
 class _JobState:
     job_id: str
     clients: dict = field(default_factory=dict)
+    images: dict[str, bytes] = field(default_factory=dict)
 
 
 _job_state: ContextVar[_JobState | None] = ContextVar("job_state", default=None)
@@ -73,6 +74,19 @@ def _job_client(key: tuple, build: Callable[[], object]):
         # Two threads may both build; `setdefault` keeps one and the other is dropped unused.
         client = state.clients.setdefault(key, build())
     return client
+
+
+def remember_image(path: str, data: bytes) -> None:
+    """Keep the bytes this job uploaded or downloaded at `path`, so judging does not download them
+    again (run-timing spec AC-15). A later write to the same path replaces them. No-op outside a job."""
+    state = _job_state.get()
+    if state is not None:
+        state.images[path] = data
+
+
+def remembered_image(path: str) -> bytes | None:
+    state = _job_state.get()
+    return None if state is None else state.images.get(path)
 
 
 def _openai(**options) -> OpenAI:

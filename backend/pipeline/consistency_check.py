@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from app.config import DEFAULT_JUDGE_CHOICE, judge_options, settings
 from app.db import get_supabase_client
 from contracts.story_memory import Attempt, FailureReason, IdentityCheck, StoryMemory, VlmVerdict
-from providers import judge
+from providers import judge, remember_image, remembered_image
 
 log = logging.getLogger(__name__)
 
@@ -202,6 +202,14 @@ def _identity_verdict(name: str, images: list[str], judge_choice: str) -> tuple[
     return judge(prompt, images, SceneVerdict), settings.vlm_judge_model
 
 
+def _image(storage, path: str) -> bytes:
+    data = remembered_image(path)
+    if data is None:
+        data = storage.download(path)
+        remember_image(path, data)
+    return data
+
+
 def judge_attempt(
     image_path: str,
     subjects: list[tuple[str, str]],
@@ -215,7 +223,7 @@ def judge_attempt(
     """
     try:
         storage = get_supabase_client().storage.from_(BUCKET)
-        scene_uri = _data_uri(storage.download(image_path))
+        scene_uri = _data_uri(_image(storage, image_path))
     except Exception:
         log.warning(
             "consistency_check: scene Storage failed for %s; both checks unavailable",
@@ -228,7 +236,7 @@ def judge_attempt(
     if subjects:
         try:
             identity = [
-                _identity_verdict(name, [_data_uri(storage.download(ref)), scene_uri], judge_choice)
+                _identity_verdict(name, [_data_uri(_image(storage, ref)), scene_uri], judge_choice)
                 for name, ref in subjects
             ]
         except Exception:

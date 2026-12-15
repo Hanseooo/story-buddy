@@ -31,7 +31,7 @@ from contracts.story_memory import (
 )
 from pipeline.prompt_optimizer import filtered_description
 from pipeline.reveal import MAX_RETRY_TAPS, has_versions
-from providers import edit_image, get_signed_url, is_fal_content_flag, judge, text_to_image
+from providers import edit_image, get_signed_url, is_fal_content_flag, judge, remember_image, text_to_image
 
 log = logging.getLogger(__name__)
 
@@ -266,6 +266,7 @@ def _upload(image: bytes, story_id: str, char_id: str, n: int | str) -> str:
     get_supabase_client().storage.from_(BUCKET).upload(
         path, image, {"content-type": "image/png", "upsert": "true"}
     )
+    remember_image(path, image)
     return path
 
 

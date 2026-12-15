@@ -5,7 +5,7 @@ from app.db import get_supabase_client
 from contracts.story_memory import Attempt, StoryMemory
 from pipeline.char_ref_mod import require_reference_clearance
 from pipeline.prompt_optimizer import SCENE_PROMPT_VERSION, build_prompt, referenced_characters
-from providers import edit_image, get_signed_url, text_to_image
+from providers import edit_image, get_signed_url, remember_image, text_to_image
 
 log = logging.getLogger(__name__)
 
@@ -35,7 +35,7 @@ def generate_and_store(
     supabase = get_supabase_client()
 
     try:
-        supabase.storage.from_(BUCKET).download(path)
+        remember_image(path, supabase.storage.from_(BUCKET).download(path))
         log.info("generate_scene: reusing existing %s (paid=False)", path)
         return path, False
     except Exception:
@@ -52,6 +52,7 @@ def generate_and_store(
     supabase.storage.from_(BUCKET).upload(
         path, image_bytes, {"content-type": "image/png", "upsert": "true"}
     )
+    remember_image(path, image_bytes)
     return path, True
 
 

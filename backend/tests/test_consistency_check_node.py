@@ -1585,3 +1585,89 @@ def test_a_later_attempt_resumed_from_a_checkpoint_keeps_the_books_choice(judge_
 
     assert sent[0] == (_QWEN_URL, "Qwen/Qwen3.5-9B", SceneVerdict)
     assert result["scenes"][0].attempts[-1].identity_checks["c0"].judge_model == "Qwen/Qwen3.5-9B"
+
+
+# --- images the job already holds (run-timing spec AC-15) ----------------------------------------
+
+
+def _data_uri_of(data: bytes) -> str:
+    return "data:image/png;base64," + base64.b64encode(data).decode()
+
+
+_CLEAN = SceneConstraintVerdict(differences_observed="none", contradictions=[])
+
+
+def _keyed_judge(identity_by_ref: dict, composition=_CLEAN):
+    """Answers by schema and by the reference image it was shown, never by call order. A value
+    that is an exception is raised."""
+    def answer(prompt, images, schema, **kwargs):
+        value = composition if schema is SceneConstraintVerdict else identity_by_ref[images[0]]
+        if isinstance(value, BaseException):
+            raise value
+        return value
+    return answer
+
+
+def _downloaded(fake: MagicMock) -> list[str]:
+    return [c.args[0] for c in fake.storage.from_.return_value.download.call_args_list]
+
+
+def test_remember_judges_held_images_without_downloading():
+    import providers
+    fake = _supabase_returning_path_bytes()
+    judge = _keyed_judge({_data_uri_of(b"ref"): _verdict()})
+    with patch("pipeline.consistency_check.get_supabase_client", return_value=fake), \
+         patch("pipeline.consistency_check.judge", side_effect=judge) as judge_mock, \
+         providers.job_scope("job-1"):
+        providers.remember_image("job-1/s0-1.png", b"scene")
+        providers.remember_image("job-1/ref-c0.png", b"ref")
+        identity, _ = judge_attempt("job-1/s0-1.png", [("Ana", "job-1/ref-c0.png")], "p")
+
+    assert _downloaded(fake) == []
+    assert identity == _by_gemma([_verdict()])
+    identity_calls = [c for c in judge_mock.call_args_list if c.args[2] is SceneVerdict]
+    assert [c.args[1] for c in identity_calls] == [[_data_uri_of(b"ref"), _data_uri_of(b"scene")]]
+
+
+def test_remember_downloads_a_reference_once_per_job():
+    import providers
+    fake = _supabase_returning_path_bytes()
+    judge = _keyed_judge({_uri("job-1/ref-c0.png"): _verdict()})
+    with patch("pipeline.consistency_check.get_supabase_client", return_value=fake), \
+         patch("pipeline.consistency_check.judge", side_effect=judge), \
+         providers.job_scope("job-1"):
+        judge_attempt("job-1/s0-1.png", [("Ana", "job-1/ref-c0.png")], "p")
+        judge_attempt("job-1/s0-2.png", [("Ana", "job-1/ref-c0.png")], "p")
+
+    assert _downloaded(fake).count("job-1/ref-c0.png") == 1
+
+
+def test_remember_never_serves_an_earlier_draw():
+    import providers
+    fake = _supabase_returning_path_bytes()
+    with patch("pipeline.consistency_check.get_supabase_client", return_value=fake), \
+         patch("pipeline.consistency_check.judge", side_effect=_keyed_judge({})) as judge_mock, \
+         providers.job_scope("job-1"):
+        providers.remember_image("job-1/s0-1.png", b"first")
+        providers.remember_image("job-1/s0-1.png", b"second")
+        judge_attempt("job-1/s0-1.png", [], "p")
+        providers.remember_image("job-1/s0-1.png", b"one")
+        judge_attempt("job-1/s0-2.png", [], "p")
+
+    shown = [c.args[1] for c in judge_mock.call_args_list]
+    assert shown == [[_data_uri_of(b"second")], [_uri("job-1/s0-2.png")]]
+    assert _downloaded(fake) == ["job-1/s0-2.png"]
+
+
+def test_remember_does_nothing_outside_a_job():
+    import providers
+    fake = _supabase_returning_path_bytes()
+    judge = _keyed_judge({_uri("job-1/ref-c0.png"): _verdict()})
+    with patch("pipeline.consistency_check.get_supabase_client", return_value=fake), \
+         patch("pipeline.consistency_check.judge", side_effect=judge):
+        providers.remember_image("job-1/s0-1.png", b"scene")
+        judge_attempt("job-1/s0-1.png", [("Ana", "job-1/ref-c0.png")], "p")
+        judge_attempt("job-1/s0-1.png", [("Ana", "job-1/ref-c0.png")], "p")
+
+    assert providers.remembered_image("job-1/s0-1.png") is None
+    assert _downloaded(fake) == ["job-1/s0-1.png", "job-1/ref-c0.png"] * 2
