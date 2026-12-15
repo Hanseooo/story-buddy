@@ -696,10 +696,13 @@ def image_pool() -> ConnectionPool:
         return pool
 
 
+# Shared by active_author and assert_current so the two cannot disagree on who is active.
+_ACTIVE_AUTHOR = """p.id={profile} and p.role='student' and p.classroom_id={classroom}
+      and p.removed_at is null and p.password_completed_version=p.password_reset_version"""
+
+
 def active_author(conn, job: dict) -> bool:
-    return conn.execute("""select 1 from profiles where id=%s and role='student'
-      and classroom_id=%s and removed_at is null
-      and password_completed_version=password_reset_version""",
+    return conn.execute(f"select 1 from profiles p where {_ACTIVE_AUTHOR.format(profile='%s', classroom='%s')}",
                         (job["profile_id"], job["classroom_id"])).fetchone() is not None
 
 
@@ -735,10 +738,13 @@ def insert_review_job(values: dict, *, title_evidence: list | None = None) -> No
 
 
 def assert_current(conn, job_id: str, epoch: int) -> dict:
-    job = conn.execute("select * from jobs where id=%s", (job_id,)).fetchone()
-    if (not job or job["generation_epoch"] != epoch or job["status"] not in ("queued", "running")
-            or not active_author(conn, job)
-            or conn.execute("select 1 from job_moderation_reviews where job_id=%s and decision is null", (job_id,)).fetchone()):
+    job = conn.execute(f"""select j.*,
+      exists(select 1 from profiles p where {_ACTIVE_AUTHOR.format(profile='j.profile_id', classroom='j.classroom_id')})
+        as _author_active,
+      exists(select 1 from job_moderation_reviews r where r.job_id=j.id and r.decision is null) as _review_pending
+      from jobs j where j.id=%s""", (job_id,)).fetchone()
+    if (not job or job.pop("_review_pending") or not job.pop("_author_active")
+            or job["generation_epoch"] != epoch or job["status"] not in ("queued", "running")):
         raise StaleGeneration()
     return job
 

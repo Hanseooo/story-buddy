@@ -4,7 +4,6 @@ TEST_MODERATION_DB_URL is deliberately separate from application credentials. Th
 tests create and remove their own synthetic accounts and never use a hosted project.
 """
 import hashlib
-import os
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -16,40 +15,12 @@ import psycopg
 import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
-from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from app.config import settings
 from app.main import app, get_current_user
 from contracts.story_memory import Attempt, Input, ModerationContext, Scene, StoryMemory
 from pipeline.graph import build_graph
-
-
-@pytest.fixture
-def held_database(monkeypatch):
-    url = os.environ.get("TEST_MODERATION_DB_URL")
-    if not url:
-        pytest.skip("requires disposable migrated TEST_MODERATION_DB_URL")
-    monkeypatch.setattr(settings, "supabase_db_url", url)
-    teacher, child, classroom, job = [uuid4() for _ in range(4)]
-    with psycopg.connect(url, autocommit=True, row_factory=dict_row) as conn:
-        for uid, metadata in [
-            (teacher, {"role": "teacher", "display_name": "Synthetic teacher"}),
-        ]:
-            conn.execute("insert into auth.users(id, raw_app_meta_data) values (%s,%s)", (uid, Jsonb(metadata)))
-        conn.execute("insert into classrooms(id,code,name,owner_id) values (%s,%s,'Synthetic',%s)",
-                     (classroom, str(classroom), teacher))
-        conn.execute("insert into auth.users(id,raw_app_meta_data) values (%s,%s)", (child, Jsonb({
-            "role": "student", "classroom_id": str(classroom), "nickname": "synthetic",
-            "display_nickname": "Synthetic child",
-        })))
-        yield conn, str(child), str(classroom), str(job), str(teacher)
-        from langgraph.checkpoint.postgres import PostgresSaver
-        saver = PostgresSaver(conn)
-        for row in conn.execute("select id from jobs where classroom_id=%s", (classroom,)).fetchall():
-            saver.delete_thread(str(row["id"]))
-        conn.execute("delete from jobs where classroom_id=%s", (classroom,))
-        conn.execute("delete from profiles where id = %s", (teacher,))
 
 
 def test_optional_themes_capture_grouped_review_before_paid_work(monkeypatch, held_database):
