@@ -12,7 +12,7 @@ from app.config import MAX_PAGE_PENCILS, check_image_budget
 from app.db import get_supabase_client
 from app.moderation_policy import TEACHER_MODERATION_CRITERIA
 from pipeline.output_mod import screen_page
-from providers import edit_image, get_signed_url, is_fal_content_flag
+from providers import edit_image, get_signed_url, is_fal_content_flag, job_scoped
 from psycopg.types.json import Jsonb
 
 log = logging.getLogger(__name__)
@@ -25,6 +25,7 @@ class PencilStopped(Exception):
     """The book or the request changed while the edit was in flight."""
 
 
+@job_scoped
 def run_page_pencil(job_id: str, use_id: str) -> None:
     from app.moderation_hold import connect
     from app.page_pencil import page_uses, pencils_spent

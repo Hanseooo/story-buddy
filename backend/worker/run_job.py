@@ -10,12 +10,14 @@ from app.length import word_count
 from contracts.story_memory import CURRENT_SCHEMA_VERSION, Cost, Input, Style, StoryMemory
 from pipeline.compose import outcome
 from pipeline.graph import build_graph
+from providers import job_scoped
 from worker.failure_classifier import classify_failure_reason
 
 
 _SCENE_NODES = {"generate_scene", "consistency_check", "regenerate", "output_mod"}
 
 
+@job_scoped
 def run_review_storybook_job(job_id: str, payload: dict | None = None, expected_epoch: int | None = None,
                              review_id: str | None = None) -> None:
     """Serialized, fenced teacher-review work. Captured mode survives switch-off.
@@ -475,6 +477,7 @@ def _finish(supabase, job_id: str, result: dict) -> None:
     ).eq("id", job_id).execute()
 
 
+@job_scoped
 def run_storybook_job(job_id: str) -> None:
     supabase = get_supabase_client()
     row = supabase.table("jobs").select("input_text, style_preset_id, judge_choice, truncated, classroom_id, profile_id, moderation_mode").eq("id", job_id).single().execute()
@@ -525,6 +528,7 @@ def run_storybook_job(job_id: str) -> None:
         supabase.table("jobs").update({"worker_finished_at": datetime.now(timezone.utc).isoformat()}).eq("id", job_id).execute()
 
 
+@job_scoped
 def resume_storybook_job(job_id: str, payload: dict) -> None:
     """A second entrypoint that never constructs a `StoryMemory` — it structurally cannot rebuild
     and clobber a live checkpoint thread, the failure mode a single resume-aware
