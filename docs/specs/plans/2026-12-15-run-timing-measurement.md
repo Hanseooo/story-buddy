@@ -257,9 +257,10 @@ Outcome: provider calls made while a worker job runs log that job's id.
 - [ ] **Step 3: Rerun** that selection, then `uv run pytest tests/test_run_job.py tests/test_run_worker.py -q`.
   Expected: all pass.
 
-AC-05 (helper threads) is verified in the next plan, Task 6, Step 1, because that plan adds the first
-app-created threads that make provider calls. Today `_bounded`'s thread makes no public call and logs
-nothing.
+AC-05 (helper threads): `pipeline/input_gate.py` already runs `classify_text_primary` on its own pool
+thread with `copy_context().run`. `tests/test_input_gate_node.py`
+`test_primary_classifier_line_on_the_pool_thread_carries_the_job_id` covers it (red with `job_id=`
+empty when the copy is removed). The next plan, Task 6, Step 1, covers the threads it adds.
 
 ---
 
@@ -314,7 +315,9 @@ prints, per kind: calls, median seconds, total seconds, failures, time-outs; and
   one job. Skip if no hardware arm is run, and say so in the record.
 - [ ] **Step 7: Report (AC-10).** Export the worker log and the two Task 1 queries filtered to the 9
   job ids. Run `stages` and `calls`. Record in the audit file: submit to reveal and reveal to finished
-  (from `stages`), seconds per call kind with medians beside totals (from `calls`), draws, redraws
+  per run (`stages` does not give these yet: it sums gaps per stage. Add a per-run table from
+  `created_at`, the reveal checkpoints and `worker_finished_at` once Task 1 Steps 2 and 3 confirm the
+  export's shape), seconds per call kind with medians beside totals (from `calls`), draws, redraws
   (`regen_count`), failures, and the hours. Label it *measured*, n=9. This is the baseline the next
   plan compares against.
 
@@ -331,7 +334,7 @@ result.
 |---|---|
 | AC-01, AC-02 | Task 1 |
 | AC-03, AC-04, AC-06, AC-07, AC-08 | Task 2 |
-| AC-05 | Task 3 (worker id); helper threads: speedups plan Task 6 |
+| AC-05 | Task 3 (worker id); input_gate pool thread test; new threads: speedups plan Task 6 |
 | AC-09 to AC-12 | Task 5 |
 | OD-01 | Blockers |
 | OD-02 | Not in this plan: decided from Task 5's numbers |

@@ -1773,6 +1773,33 @@ def test_provider_call_leaves_fal_times_empty_when_fal_reports_nothing(caplog):
     assert line.endswith("fal_queue_s= fal_inference_s=")
 
 
+def test_provider_call_fal_times_describe_the_draw_that_was_kept(caplog):
+    """A content-flag re-ask draws again: the line's fal times must come from that last draw, not
+    mix the rejected draw's queue time with the kept draw's inference time."""
+    caplog.set_level(logging.INFO, logger="providers")
+    answers = iter([
+        ([fal_client.InProgress(logs=None), fal_client.Completed(logs=None, metrics={"inference_time": 9.0})],
+         {"images": [{"url": "https://fal.example/black.png"}], "has_nsfw_concepts": [True]}),
+        ([], {"images": [{"url": "https://fal.example/x.png"}], "has_nsfw_concepts": [False]}),
+    ])
+
+    def subscribe(endpoint, **kwargs):
+        statuses, result = next(answers)
+        for status in statuses:
+            kwargs["on_queue_update"](status)
+        return result
+
+    fal = MagicMock()
+    fal.subscribe.side_effect = subscribe
+    with patch("providers._fal", return_value=fal), \
+         patch("providers.httpx.get", return_value=MagicMock(content=b"png")):
+        providers.text_to_image("a see-through sprite")
+
+    (line,) = _provider_call_lines(caplog)
+    assert "retries=1" in line
+    assert line.endswith("fal_queue_s= fal_inference_s=")
+
+
 def test_provider_call_logging_failure_never_changes_the_result():
     broken = MagicMock()
     broken.info.side_effect = RuntimeError("log sink down")

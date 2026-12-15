@@ -717,6 +717,9 @@ def _run_fal(endpoint: str, arguments: dict, seed: int | None) -> bytes:
         if sink:
             sink("attempted")
         record = _call_record.get()
+        if record is not None:
+            # A re-ask is a new draw: the line reports the draw that was kept, not a mix.
+            record.fal_queue_s = record.fal_inference_s = None
         submitted = time.perf_counter()
 
         def on_queue_update(status) -> None:

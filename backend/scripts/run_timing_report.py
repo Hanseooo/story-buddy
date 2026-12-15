@@ -1,6 +1,8 @@
-"""Run timing report: per-stage time from exported checkpoints (read-only, no network).
+"""Run timing report (read-only, no network): per-stage time from exported checkpoints, and
+per-call-kind time from a worker log's `provider_call` lines.
 
     python -m scripts.run_timing_report stages <checkpoints.csv> <jobs.csv>
+    python -m scripts.run_timing_report calls <worker.log> [--jobs id1,id2]
 """
 
 import argparse

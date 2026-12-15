@@ -300,3 +300,27 @@ def test_donated_text_is_still_redacted_by_default():
 
     mock_redact.assert_called_once()
     assert result["input"].redacted_text == "Ana found a sheep in the creek."
+
+
+def test_primary_classifier_line_on_the_pool_thread_carries_the_job_id(caplog):
+    """Run-timing AC-05: the primary runs on input_gate's own pool thread, so its provider_call
+    line keeps the job id only because the thread gets a copy of the job's context."""
+    import logging
+    from unittest.mock import MagicMock
+
+    import providers
+    from pipeline.input_gate import input_gate
+
+    state = _state()
+    state = state.model_copy(update={"input": state.input.model_copy(update={"synthetic_no_pii": True})})
+    caplog.set_level(logging.INFO, logger="providers")
+    with patch("providers.OpenAI") as mock_openai:
+        mock_openai.return_value.chat.completions.create.return_value = MagicMock(
+            choices=[MagicMock(message=MagicMock(content="safe"))]
+        )
+        with providers.job_scope("job-9"):
+            input_gate(state)
+
+    (line,) = [m for m in (r.getMessage() for r in caplog.records)
+               if m.startswith("provider_call") and "kind=text_moderation_primary" in m]
+    assert "job_id=job-9" in line
