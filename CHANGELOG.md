@@ -16,7 +16,7 @@ instead of repeating it.
 
 ## Run timing, part 2: remove repeated work and run independent calls together · 2026-12-15
 
-Branch `feat/run-timing-speedups`, PR number pending. Spec `docs/specs/run-timing.md` (US-04,
+Branch `feat/run-timing-speedups`, PR #151. Spec `docs/specs/run-timing.md` (US-04,
 US-05), plan `docs/specs/plans/2026-12-15-run-timing-speedups.md`. Not to merge before the part 1
 baseline is in `.scratch/ptd-pipeline-speed/issues/01-audit-run-time.md`.
 
