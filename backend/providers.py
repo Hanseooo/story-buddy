@@ -13,15 +13,16 @@ import re
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import lru_cache, wraps
 from typing import Callable, Generic, Literal, TypeVar
 from urllib.parse import urlsplit
 
 import fal_client
 import httpx
-from openai import OpenAI
+from openai import APITimeoutError, OpenAI
 from pydantic import BaseModel
 
 from app.config import DEFAULT_JUDGE_CHOICE, QWEN_AVAILABILITY_TIMEOUT_SECONDS, settings
@@ -39,6 +40,91 @@ def check_generation_fence() -> None:
     fence = _generation_fence.get()
     if fence is not None:
         fence()
+
+
+@dataclass
+class _JobState:
+    job_id: str
+
+
+_job_state: ContextVar[_JobState | None] = ContextVar("job_state", default=None)
+
+
+@contextmanager
+def job_scope(job_id: str):
+    """Everything inside runs as one worker job: its provider calls log this id. Outside a scope
+    nothing changes. `_bounded` copies the context onto its helper thread, so the scope reaches it."""
+    token = _job_state.set(_JobState(job_id))
+    try:
+        yield
+    finally:
+        _job_state.reset(token)
+
+
+def job_scoped(entry):
+    """Run a worker entry point, whose first argument is the job id, inside `job_scope`."""
+
+    @wraps(entry)
+    def run(job_id, *args, **kwargs):
+        with job_scope(job_id):
+            return entry(job_id, *args, **kwargs)
+
+    return run
+
+
+@dataclass
+class _CallRecord:
+    retries: int = 0
+    fal_queue_s: float | None = None
+    fal_inference_s: float | None = None
+
+
+_call_record: ContextVar[_CallRecord | None] = ContextVar("call_record", default=None)
+
+
+def _note_retry() -> None:
+    """A retry the app itself makes (the SDK's own `MAX_RETRIES` are invisible here)."""
+    record = _call_record.get()
+    if record is not None:
+        record.retries += 1
+
+
+def _seconds(value: float | None) -> str:
+    return "" if value is None else f"{value:.3f}"
+
+
+@contextmanager
+def _timed_call(kind: str, model: str):
+    """One `provider_call` line per public AI call (run-timing spec US-02). The outermost call
+    wins: a nested one yields the active record and logs nothing. The line holds no prompt, text,
+    url, key or exception message, and a logging failure never changes the call's result."""
+    active = _call_record.get()
+    if active is not None:
+        yield active
+        return
+    record = _CallRecord()
+    token = _call_record.set(record)
+    started = time.perf_counter()
+    outcome = "completed"
+    try:
+        yield record
+    except BaseException as exc:
+        timeouts = (TimeoutError, httpx.TimeoutException, APITimeoutError)
+        outcome = "timed_out" if isinstance(exc, timeouts) else "failed"
+        raise
+    finally:
+        _call_record.reset(token)
+        try:
+            state = _job_state.get()
+            _log.info(
+                "provider_call job_id=%s kind=%s model=%s seconds=%.3f outcome=%s retries=%d "
+                "fal_queue_s=%s fal_inference_s=%s",
+                state.job_id if state else "", kind, model, time.perf_counter() - started,
+                outcome, record.retries, _seconds(record.fal_queue_s),
+                _seconds(record.fal_inference_s),
+            )
+        except Exception:
+            pass
 
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
@@ -215,16 +301,17 @@ def qwen_judge_models() -> set[str]:
 def structured_text(prompt: str, schema: type[T], model: str | None = None) -> T:
     """Strict `json_schema` structured output, validated into `schema`."""
     resolved = model or settings.text_model
-    return _chat(
-        OPENROUTER_BASE_URL,
-        settings.openrouter_api_key,
-        resolved,
-        prompt,
-        schema,
-        # Only this function sends a strict schema without an image, so only this function reads
-        # the fidelity allowlist — `judge` has its own, and they disagree on purpose.
-        providers=TEXT_PROVIDERS.get(resolved),
-    )
+    with _timed_call("text", resolved):
+        return _chat(
+            OPENROUTER_BASE_URL,
+            settings.openrouter_api_key,
+            resolved,
+            prompt,
+            schema,
+            # Only this function sends a strict schema without an image, so only this function reads
+            # the fidelity allowlist — `judge` has its own, and they disagree on purpose.
+            providers=TEXT_PROVIDERS.get(resolved),
+        )
 
 
 def judge(
@@ -243,17 +330,21 @@ def judge(
     content = [{"type": "text", "text": prompt}]
     content += [{"type": "image_url", "image_url": {"url": url}} for url in image_urls]
     if choice not in (None, DEFAULT_JUDGE_CHOICE):
-        return _qwen_judge(choice, content, schema)
+        from app.config import judge_options
+
+        with _timed_call("judge", judge_options()[choice]["model"]):
+            return _qwen_judge(choice, content, schema)
     resolved = model or settings.vlm_judge_model
-    return _chat(
-        settings.judge_base_url,
-        settings.judge_api_key or settings.openrouter_api_key,
-        resolved,
-        content,
-        schema,
-        # Only this function sends images, so only this function pins providers.
-        providers=VISION_PROVIDERS.get(resolved),
-    )
+    with _timed_call("judge", resolved):
+        return _chat(
+            settings.judge_base_url,
+            settings.judge_api_key or settings.openrouter_api_key,
+            resolved,
+            content,
+            schema,
+            # Only this function sends images, so only this function pins providers.
+            providers=VISION_PROVIDERS.get(resolved),
+        )
 
 
 def _qwen_judge(choice: str, content, schema: type[T]) -> T:
@@ -321,26 +412,28 @@ def judge_with_metadata(
     content = [{"type": "text", "text": prompt}]
     content += [{"type": "image_url", "image_url": {"url": url}} for url in image_urls]
 
-    t0 = time.perf_counter_ns()
-    try:
-        completion = _fetch_completion(
-            client, resolved, content, schema, extra_body,
-            temperature=0, include_logprobs=True,
-        )
-        message = completion.choices[0].message
-        if message.parsed is None:
-            raise ValueError(f"{resolved} returned no parsable structured output")
-        _assert_field_order(message.content or "", schema, resolved)
-    except ValueError as exc:
-        _log.warning("%s broke its own response schema; re-asking once. %s", resolved, exc)
-        completion = _fetch_completion(
-            client, resolved, content, schema, extra_body,
-            temperature=0, include_logprobs=True,
-        )
-        message = completion.choices[0].message
-        if message.parsed is None:
-            raise ValueError(f"{resolved} returned no parsable structured output")
-        _assert_field_order(message.content or "", schema, resolved)
+    with _timed_call("judge_eval", resolved):
+        t0 = time.perf_counter_ns()
+        try:
+            completion = _fetch_completion(
+                client, resolved, content, schema, extra_body,
+                temperature=0, include_logprobs=True,
+            )
+            message = completion.choices[0].message
+            if message.parsed is None:
+                raise ValueError(f"{resolved} returned no parsable structured output")
+            _assert_field_order(message.content or "", schema, resolved)
+        except ValueError as exc:
+            _log.warning("%s broke its own response schema; re-asking once. %s", resolved, exc)
+            _note_retry()
+            completion = _fetch_completion(
+                client, resolved, content, schema, extra_body,
+                temperature=0, include_logprobs=True,
+            )
+            message = completion.choices[0].message
+            if message.parsed is None:
+                raise ValueError(f"{resolved} returned no parsable structured output")
+            _assert_field_order(message.content or "", schema, resolved)
 
     elapsed_ms = int(round((time.perf_counter_ns() - t0) / 1_000_000))
     confidence = _same_character_confidence(completion)
@@ -403,6 +496,7 @@ def _parse_retrying_error_bodies(client: OpenAI, model: str, kwargs: dict):
                 attempt,
                 UPSTREAM_ERROR_ATTEMPTS,
             )
+            _note_retry()
             time.sleep(2 * attempt)
 
 
@@ -434,6 +528,7 @@ def _chat(
         # worst case against the job deadline (`main.JOB_TIMEOUT_SECONDS`) stays one
         # `CALL_TIMEOUT_SECONDS`, not two.
         _log.warning("%s broke its own response schema; re-asking once. %s", model, exc)
+        _note_retry()
         return _one_answer(client, model, content, schema, extra_body)
 
 
@@ -485,11 +580,12 @@ def text_to_image(prompt: str, seed: int | None = None, negative_extra: str = ""
     replacement — the lettering terms apply to every image this project draws.
     """
     negative = f"{NEGATIVE_PROMPT}, {negative_extra}" if negative_extra else NEGATIVE_PROMPT
-    return _run_fal(
-        settings.fal_image_model,
-        {"prompt": prompt, "negative_prompt": negative, "image_size": GENERATED_IMAGE_SIZE},
-        seed,
-    )
+    with _timed_call("image_draw", settings.fal_image_model):
+        return _run_fal(
+            settings.fal_image_model,
+            {"prompt": prompt, "negative_prompt": negative, "image_size": GENERATED_IMAGE_SIZE},
+            seed,
+        )
 
 
 # fal endpoints disagree on what the reference-image field is called, and fal **silently ignores
@@ -514,11 +610,12 @@ def edit_image(prompt: str, image_urls: list[str], seed: int | None = None) -> b
             "checking fal's openapi. Failing loudly is deliberate — an unrecognised key is dropped "
             "silently, so the alternative is every scene quietly ignoring its character reference."
         )
-    return _run_fal(
-        endpoint,
-        {"prompt": prompt, REFERENCE_FIELD[endpoint]: image_urls, "image_size": GENERATED_IMAGE_SIZE},
-        seed,
-    )
+    with _timed_call("image_edit", endpoint):
+        return _run_fal(
+            endpoint,
+            {"prompt": prompt, REFERENCE_FIELD[endpoint]: image_urls, "image_size": GENERATED_IMAGE_SIZE},
+            seed,
+        )
 
 
 def upload_reference(image_bytes: bytes) -> str:
@@ -580,6 +677,7 @@ def _download_image(url: str) -> bytes:
             if not transient or attempt == DOWNLOAD_ATTEMPTS:
                 raise
             _log.warning("fal image download failed (%s); retry %d", error, attempt)
+            _note_retry()
             time.sleep(2**attempt)
     raise AssertionError("unreachable")
 
@@ -618,12 +716,29 @@ def _run_fal(endpoint: str, arguments: dict, seed: int | None) -> bytes:
         check_generation_fence()
         if sink:
             sink("attempted")
+        record = _call_record.get()
+        if record is not None:
+            # A re-ask is a new draw: the line reports the draw that was kept, not a mix.
+            record.fal_queue_s = record.fal_inference_s = None
+        submitted = time.perf_counter()
+
+        def on_queue_update(status) -> None:
+            # fal returns no queue-time field: queue time is ours, up to the first status that is
+            # not `Queued`. Inference time is fal's own, and a legacy app may send no metrics.
+            if record is None:
+                return
+            if record.fal_queue_s is None and not isinstance(status, fal_client.Queued):
+                record.fal_queue_s = time.perf_counter() - submitted
+            if isinstance(status, fal_client.Completed):
+                record.fal_inference_s = (status.metrics or {}).get("inference_time")
+
         try:
             # Defaults first so `arguments` can override either one; no caller does today.
             result = _fal().subscribe(
                 endpoint,
                 arguments={"output_format": "png", "negative_prompt": NEGATIVE_PROMPT, **arguments},
                 client_timeout=FAL_CALL_TIMEOUT_SECONDS,
+                on_queue_update=on_queue_update,
             )
             if any(result.get("has_nsfw_concepts") or []):
                 raise FalFlaggedImage(f"{endpoint} returned an image flagged by a content checker")
@@ -642,6 +757,7 @@ def _run_fal(endpoint: str, arguments: dict, seed: int | None) -> bytes:
                 attempt,
                 CONTENT_FLAG_ATTEMPTS,
             )
+            _note_retry()
             continue
         if sink:
             sink("completed")
@@ -1016,11 +1132,12 @@ _GUARD_SYSTEM = (
 def classify_text_primary(text: str) -> tuple[bool, list[str]]:
     """Primary text guard via OpenRouter (ADR-032). Returns (is_safe, categories)."""
     client = OpenAI(base_url=OPENROUTER_BASE_URL, api_key=settings.openrouter_api_key, timeout=30.0, max_retries=MAX_RETRIES)
-    completion = client.chat.completions.create(
-        model=settings.moderation_primary_model,
-        messages=[{"role": "system", "content": _GUARD_SYSTEM}, {"role": "user", "content": text}],
-        max_tokens=_GUARD_MAX_TOKENS,
-    )
+    with _timed_call("text_moderation_primary", settings.moderation_primary_model):
+        completion = client.chat.completions.create(
+            model=settings.moderation_primary_model,
+            messages=[{"role": "system", "content": _GUARD_SYSTEM}, {"role": "user", "content": text}],
+            max_tokens=_GUARD_MAX_TOKENS,
+        )
     response = (completion.choices[0].message.content or "").strip().lower()
     return _parse_guard_response(response)
 
@@ -1034,11 +1151,12 @@ def classify_text_backstop(text: str) -> tuple[bool, list[str]]:
         f"Text: {text}"
     )
     client = OpenAI(base_url=OPENROUTER_BASE_URL, api_key=settings.openrouter_api_key, timeout=30.0, max_retries=MAX_RETRIES)
-    completion = client.chat.completions.create(
-        model=settings.moderation_backstop_model,
-        messages=[{"role": "user", "content": prompt}],
-        max_tokens=_GUARD_MAX_TOKENS,
-    )
+    with _timed_call("text_moderation_backstop", settings.moderation_backstop_model):
+        completion = client.chat.completions.create(
+            model=settings.moderation_backstop_model,
+            messages=[{"role": "user", "content": prompt}],
+            max_tokens=_GUARD_MAX_TOKENS,
+        )
     response = (completion.choices[0].message.content or "").strip().lower()
     return _parse_guard_response(response)
 
@@ -1061,7 +1179,8 @@ class ModerationEvidenceError(RuntimeError):
 def classify_image_primary(image_url: str, *, reasons: list[str] | None = None) -> bool:
     """Primary NSFW image guard via API (ADR-032). Returns True if safe."""
     prompt = IMAGE_PRIMARY_PROMPT
-    verdict = judge(prompt, [image_url], _ImageSafetyVerdict, model=settings.moderation_primary_image_model)
+    with _timed_call("image_moderation_primary", settings.moderation_primary_image_model):
+        verdict = judge(prompt, [image_url], _ImageSafetyVerdict, model=settings.moderation_primary_image_model)
     try:
         reason = redact_pii(verdict.safety_reasoning) if reasons is not None else verdict.safety_reasoning
     except Exception:
@@ -1106,7 +1225,8 @@ def classify_image_backstop(image_url: str, *, reasons: list[str] | None = None)
     # (`spikes/phase_05.py moderation`) is TEXT-only — it cannot exercise an image rubric at all.
     # So this loosening rests on reasoning, not measurement. Build the image arm before Phase 2.
     prompt = IMAGE_BACKSTOP_PROMPT
-    verdict = judge(prompt, [image_url], _ImageSafetyVerdict, model=settings.moderation_backstop_image_model)
+    with _timed_call("image_moderation_backstop", settings.moderation_backstop_image_model):
+        verdict = judge(prompt, [image_url], _ImageSafetyVerdict, model=settings.moderation_backstop_image_model)
     try:
         reason = redact_pii(verdict.safety_reasoning) if reasons is not None else verdict.safety_reasoning
     except Exception:

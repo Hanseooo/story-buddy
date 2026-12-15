@@ -765,3 +765,34 @@ def test_run_with_progress_does_not_write_same_stage_twice():
     update_calls = fake_sb.table.return_value.update.call_args_list
     stages = [c.args[0]["current_stage"] for c in update_calls]
     assert stages == list(dict.fromkeys(stages)), f"Duplicate stage write detected: {stages}"
+
+
+def test_provider_calls_made_during_a_job_log_that_jobs_id(caplog):
+    import logging
+
+    import providers
+    from pydantic import BaseModel
+
+    class _Out(BaseModel):
+        x: str
+
+    def stream(*args, **kwargs):
+        with patch("providers.OpenAI") as mock_openai:
+            completion = MagicMock()
+            completion.choices = [MagicMock(message=MagicMock(parsed=_Out(x="y"), content=""))]
+            mock_openai.return_value.chat.completions.parse.return_value = completion
+            providers.structured_text("p", _Out)
+        return iter([])
+
+    fake_graph = MagicMock()
+    fake_graph.stream.side_effect = stream
+    caplog.set_level(logging.INFO, logger="providers")
+
+    with patch("worker.run_job.get_supabase_client", return_value=_fake_supabase()), \
+         patch("worker.run_job.PostgresSaver.from_conn_string", return_value=MagicMock()), \
+         patch("worker.run_job.build_graph", return_value=fake_graph):
+        run_storybook_job("job-42")
+
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("provider_call")]
+    assert len(lines) == 1
+    assert "job_id=job-42" in lines[0]

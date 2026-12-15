@@ -14,6 +14,34 @@ instead of repeating it.
 
 ---
 
+## Run timing, part 1: measure a story's time · 2026-12-15
+
+Branch `feat/run-timing-measurement`, PR #150. Spec `docs/specs/run-timing.md` (US-01 to
+US-03), plan `docs/specs/plans/2026-12-15-run-timing-measurement.md`.
+
+**Deploy:** backend and worker only. No migration. Rollback: redeploy the previous worker.
+
+### Code
+
+- **`providers.py`.** Every public AI call logs one `provider_call` line: job id, kind, model, seconds,
+  outcome, app-level retries, and fal queue and inference seconds. The line holds no prompt, story
+  text, url, key or exception message. A logging failure never changes a result or an exception.
+- **Worker.** `run_storybook_job`, `resume_storybook_job`, `run_review_storybook_job` and
+  `run_page_pencil` run inside `providers.job_scope`, so the lines carry the job id.
+- **`scripts/run_timing_report.py`.** `stages` reads exported checkpoints; `calls` reads a worker log.
+
+### Docs
+
+- fal returns no queue-time field, so `fal_queue_s` is ours: seconds until the first status that is
+  not `Queued`. `fal_inference_s` is fal's own `inference_time`.
+
+### Checks
+
+- `uv run ruff check .` clean. `uv run pytest`: 1739 passed, 179 skipped, 6 failed (the documented
+  `test_pdf_export.py` WeasyPrint failures on Windows).
+
+---
+
 ## Story rights: teacher agreement and reset date · 2026-12-12
 
 Branch `feat/story-rights`, PR number pending. Spec `docs/specs/story-rights.md`, ADR-088.

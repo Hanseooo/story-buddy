@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1646,3 +1647,166 @@ def test_a_failed_qwen_request_logs_neither_its_key_nor_its_host(qwen_server, ca
     assert "qwen-test-key-never-logged" not in caplog.text
     info_and_up = "\n".join(r.getMessage() for r in caplog.records if r.levelno >= logging.INFO)
     assert "qwen-judge.test" not in info_and_up
+
+
+# --- provider_call timing lines (run-timing spec US-02) ---------------------------------------
+
+
+def _provider_call_lines(caplog) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "providers" and r.getMessage().startswith("provider_call")
+    ]
+
+
+def _ok_text_call():
+    return patch("providers.OpenAI")
+
+
+def test_provider_call_logs_one_line_per_text_call_with_the_job_id(caplog):
+    caplog.set_level(logging.INFO, logger="providers")
+    with _ok_text_call() as mock_openai:
+        mock_openai.return_value.chat.completions.parse.return_value = _fake_completion(
+            _Caption(caption="hi")
+        )
+        with providers.job_scope("job-1"):
+            providers.structured_text("prompt", _Caption)
+
+    (line,) = _provider_call_lines(caplog)
+    assert "job_id=job-1" in line
+    assert "kind=text" in line
+    assert "outcome=completed" in line
+    assert "retries=0" in line
+    assert float(re.search(r"seconds=(\S+)", line).group(1)) >= 0
+
+
+@pytest.mark.parametrize(
+    "error, outcome",
+    [(TimeoutError("x"), "timed_out"), (RuntimeError("boom"), "failed")],
+)
+def test_provider_call_records_the_outcome_and_leaves_the_exception_alone(caplog, error, outcome):
+    caplog.set_level(logging.INFO, logger="providers")
+    expected = "did not answer within" if isinstance(error, TimeoutError) else "boom"
+    with _ok_text_call() as mock_openai:
+        mock_openai.return_value.chat.completions.parse.side_effect = error
+        with pytest.raises(type(error), match=expected):
+            providers.structured_text("prompt", _Caption)
+
+    (line,) = _provider_call_lines(caplog)
+    assert f"outcome={outcome}" in line
+
+
+def test_provider_call_line_carries_no_story_text(caplog):
+    caplog.set_level(logging.INFO, logger="providers")
+    with _ok_text_call() as mock_openai:
+        mock_openai.return_value.chat.completions.parse.return_value = _fake_completion(
+            _Caption(caption="hi")
+        )
+        providers.structured_text("Maya walks her dog Biscuit to the park.", _Caption)
+
+    (line,) = _provider_call_lines(caplog)
+    assert not any(word in line for word in ("Maya", "Biscuit", "park"))
+
+
+def test_provider_call_logs_one_moderation_line_not_one_for_the_inner_judge(caplog):
+    caplog.set_level(logging.INFO, logger="providers")
+    with _ok_text_call() as mock_openai:
+        mock_openai.return_value.chat.completions.parse.return_value = _fake_completion(
+            providers._ImageSafetyVerdict(safety_reasoning="ok", is_safe=True),
+            content='{"safety_reasoning":"ok","is_safe":true}',
+        )
+        assert providers.classify_image_primary("data:image/png;base64,AAAA") is True
+
+    (line,) = _provider_call_lines(caplog)
+    assert "kind=image_moderation_primary" in line
+
+
+def test_provider_call_counts_the_schema_re_ask_as_a_retry(caplog):
+    caplog.set_level(logging.INFO, logger="providers")
+    with _ok_text_call() as mock_openai:
+        parse = mock_openai.return_value.chat.completions.parse
+        parse.side_effect = [_schema_violation(), _fake_completion(_Caption(caption="hi"))]
+        providers.structured_text("prompt", _Caption)
+
+    (line,) = _provider_call_lines(caplog)
+    assert "retries=1" in line
+
+
+def _fal_that_reports(*statuses, images=({"url": "https://fal.example/x.png"},)):
+    fal = MagicMock()
+
+    def subscribe(endpoint, **kwargs):
+        for status in statuses:
+            kwargs["on_queue_update"](status)
+        return {"images": list(images)}
+
+    fal.subscribe.side_effect = subscribe
+    return fal
+
+
+def test_provider_call_logs_fal_queue_and_inference_seconds(caplog):
+    caplog.set_level(logging.INFO, logger="providers")
+    fal = _fal_that_reports(
+        fal_client.InProgress(logs=None),
+        fal_client.Completed(logs=None, metrics={"inference_time": 3.25}),
+    )
+    with patch("providers._fal", return_value=fal), \
+         patch("providers.httpx.get", return_value=MagicMock(content=b"png")):
+        providers.text_to_image("a fox")
+
+    (line,) = _provider_call_lines(caplog)
+    assert "kind=image_draw" in line
+    assert "fal_inference_s=3.250" in line
+    assert re.search(r"fal_queue_s=\d\S*", line)
+    assert "outcome=completed" in line
+
+
+def test_provider_call_leaves_fal_times_empty_when_fal_reports_nothing(caplog):
+    caplog.set_level(logging.INFO, logger="providers")
+    fal = _fal_that_reports()
+    with patch("providers._fal", return_value=fal), \
+         patch("providers.httpx.get", return_value=MagicMock(content=b"png")):
+        assert providers.text_to_image("a fox") == b"png"
+
+    (line,) = _provider_call_lines(caplog)
+    assert line.endswith("fal_queue_s= fal_inference_s=")
+
+
+def test_provider_call_fal_times_describe_the_draw_that_was_kept(caplog):
+    """A content-flag re-ask draws again: the line's fal times must come from that last draw, not
+    mix the rejected draw's queue time with the kept draw's inference time."""
+    caplog.set_level(logging.INFO, logger="providers")
+    answers = iter([
+        ([fal_client.InProgress(logs=None), fal_client.Completed(logs=None, metrics={"inference_time": 9.0})],
+         {"images": [{"url": "https://fal.example/black.png"}], "has_nsfw_concepts": [True]}),
+        ([], {"images": [{"url": "https://fal.example/x.png"}], "has_nsfw_concepts": [False]}),
+    ])
+
+    def subscribe(endpoint, **kwargs):
+        statuses, result = next(answers)
+        for status in statuses:
+            kwargs["on_queue_update"](status)
+        return result
+
+    fal = MagicMock()
+    fal.subscribe.side_effect = subscribe
+    with patch("providers._fal", return_value=fal), \
+         patch("providers.httpx.get", return_value=MagicMock(content=b"png")):
+        providers.text_to_image("a see-through sprite")
+
+    (line,) = _provider_call_lines(caplog)
+    assert "retries=1" in line
+    assert line.endswith("fal_queue_s= fal_inference_s=")
+
+
+def test_provider_call_logging_failure_never_changes_the_result():
+    broken = MagicMock()
+    broken.info.side_effect = RuntimeError("log sink down")
+    with _ok_text_call() as mock_openai, patch("providers._log", broken):
+        mock_openai.return_value.chat.completions.parse.return_value = _fake_completion(
+            _Caption(caption="hi")
+        )
+        result = providers.structured_text("prompt", _Caption)
+
+    assert result == _Caption(caption="hi")
