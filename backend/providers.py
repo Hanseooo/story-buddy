@@ -10,6 +10,7 @@ import logging
 import math
 import random
 import re
+import threading
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -742,6 +743,17 @@ def is_fal_content_flag(error: BaseException) -> bool:
 CONTENT_FLAG_ATTEMPTS = 3
 
 
+# Draws for different characters run on separate threads (run-timing spec AC-18). A sink checks a
+# limit and then counts; holding this lock around each event makes that one step, so concurrent
+# draws can never start more than the limit allows. Never held while drawing.
+_sink_lock = threading.Lock()
+
+
+def _to_sink(sink: Callable[[str], None], event: str) -> None:
+    with _sink_lock:
+        sink(event)
+
+
 def _run_fal(endpoint: str, arguments: dict, seed: int | None) -> bytes:
     if seed is not None:
         arguments = {**arguments, "seed": seed}
@@ -749,7 +761,7 @@ def _run_fal(endpoint: str, arguments: dict, seed: int | None) -> bytes:
     for attempt in range(1, CONTENT_FLAG_ATTEMPTS + 1):
         check_generation_fence()
         if sink:
-            sink("attempted")
+            _to_sink(sink, "attempted")
         record = _call_record.get()
         if record is not None:
             # A re-ask is a new draw: the line reports the draw that was kept, not a mix.
@@ -780,10 +792,10 @@ def _run_fal(endpoint: str, arguments: dict, seed: int | None) -> bytes:
         except Exception as error:
             if not is_fal_content_flag(error):
                 if sink:
-                    sink("failed_uncertain")
+                    _to_sink(sink, "failed_uncertain")
                 raise
             if sink:
-                sink("failed")
+                _to_sink(sink, "failed")
             if attempt == CONTENT_FLAG_ATTEMPTS or _generation_fence.get() is not None:
                 raise
             _log.warning(
@@ -794,7 +806,7 @@ def _run_fal(endpoint: str, arguments: dict, seed: int | None) -> bytes:
             _note_retry()
             continue
         if sink:
-            sink("completed")
+            _to_sink(sink, "completed")
         check_generation_fence()
         return contents
     raise AssertionError("unreachable")

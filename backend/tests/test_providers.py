@@ -1853,3 +1853,37 @@ def test_reuse_nothing_outside_a_job():
         providers.structured_text("prompt", _Caption)
 
     assert mock_openai.call_count == 2
+
+
+def test_a_draw_limit_holds_when_two_threads_draw_at_once():
+    """AC-18: a sink that checks the limit and then counts (as the corpus sink does) must never let
+    two concurrent draws through a limit of one."""
+    from concurrent.futures import ThreadPoolExecutor
+    from contextvars import copy_context
+
+    class OverLimit(Exception):
+        pass
+
+    counted = [0]
+
+    def sink(event):
+        if event == "attempted":
+            if counted[0] >= 1:
+                raise OverLimit()
+            time.sleep(0.05)
+            counted[0] += 1
+
+    fal = MagicMock()
+    fal.subscribe.return_value = {"images": [{"url": "https://fal.test/a.png"}]}
+    token = providers._fal_event_sink.set(sink)
+    try:
+        with patch("providers._fal", return_value=fal), \
+             patch("providers.httpx.get", return_value=MagicMock(content=b"png-bytes")), \
+             ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(copy_context().run, providers.text_to_image, "a dog") for _ in range(2)]
+            outcomes = [type(f.exception()) for f in futures]
+    finally:
+        providers._fal_event_sink.reset(token)
+
+    assert fal.subscribe.call_count == 1
+    assert sorted(o.__name__ for o in outcomes) == ["NoneType", "OverLimit"]

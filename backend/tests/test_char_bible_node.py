@@ -1873,3 +1873,43 @@ def test_together_a_failed_draw_fails_the_job_only_after_the_other_draw_is_count
         providers._fal_event_sink.reset(token)
 
     assert sorted(events) == ["attempted", "attempted", "completed", "failed_uncertain"]
+
+
+def test_together_a_stale_job_starts_no_further_draw():
+    """Edge case 'job goes stale during concurrent calls': the fence reaches both threads."""
+    import threading
+
+    import providers
+
+    class Stale(BaseException):
+        pass
+
+    stale = threading.Event()
+    barrier = threading.Barrier(2, timeout=2)
+
+    def fence():
+        if stale.is_set():
+            raise Stale()
+
+    def subscribe(endpoint, arguments, **kwargs):
+        barrier.wait()
+        if "walrus" in arguments["prompt"]:
+            stale.set()
+        else:
+            stale.wait(2)
+        return {"images": [{"url": "https://fal.test/a.png"}]}
+
+    fal = MagicMock()
+    fal.subscribe.side_effect = subscribe
+    token = providers._generation_fence.set(fence)
+    try:
+        with patch("providers._fal", return_value=fal), \
+             patch("providers.httpx.get", return_value=MagicMock(content=b"png-bytes")), \
+             patch("pipeline.char_bible.judge", return_value=_verdict(False)), \
+             patch("pipeline.char_bible.get_supabase_client", return_value=MagicMock()):
+            with pytest.raises(Stale):
+                char_bible(_two_species())
+    finally:
+        providers._generation_fence.reset(token)
+
+    assert fal.subscribe.call_count == 2
