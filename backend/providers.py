@@ -15,7 +15,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache, wraps
 from typing import Callable, Generic, Literal, TypeVar
 from urllib.parse import urlsplit
@@ -45,6 +45,7 @@ def check_generation_fence() -> None:
 @dataclass
 class _JobState:
     job_id: str
+    clients: dict = field(default_factory=dict)
 
 
 _job_state: ContextVar[_JobState | None] = ContextVar("job_state", default=None)
@@ -59,6 +60,25 @@ def job_scope(job_id: str):
         yield
     finally:
         _job_state.reset(token)
+
+
+def _job_client(key: tuple, build: Callable[[], object]):
+    """Inside a job scope, one client per key for the whole job (run-timing spec AC-14). Outside,
+    a new one per call as before, so tests that patch a client class per test never share one."""
+    state = _job_state.get()
+    if state is None:
+        return build()
+    client = state.clients.get(key)
+    if client is None:
+        # Two threads may both build; `setdefault` keeps one and the other is dropped unused.
+        client = state.clients.setdefault(key, build())
+    return client
+
+
+def _openai(**options) -> OpenAI:
+    # repr: `httpx.Timeout` is not hashable. The key is never logged.
+    key = ("openai", *sorted((name, repr(value)) for name, value in options.items()))
+    return _job_client(key, lambda: OpenAI(**options))
 
 
 def job_scoped(entry):
@@ -362,7 +382,7 @@ def _qwen_judge(choice: str, content, schema: type[T]) -> T:
     if not settings.qwen_judge_base_url:
         # The SDK reads a None base URL as api.openai.com. Raise so the caller falls back.
         raise RuntimeError("qwen_judge_base_url is not set; the Qwen judge is not configured")
-    client = OpenAI(
+    client = _openai(
         base_url=settings.qwen_judge_base_url,
         api_key=settings.qwen_judge_api_key,
         timeout=httpx.Timeout(QWEN_JUDGE_TIMEOUT_SECONDS, connect=QWEN_JUDGE_CONNECT_TIMEOUT_SECONDS),
@@ -407,7 +427,7 @@ def judge_with_metadata(
     if providers_list:
         prefs["only"] = providers_list
     extra_body = {"provider": prefs} if base_url == OPENROUTER_BASE_URL else {}
-    client = OpenAI(base_url=base_url, api_key=api_key, timeout=60.0, max_retries=MAX_RETRIES)
+    client = _openai(base_url=base_url, api_key=api_key, timeout=60.0, max_retries=MAX_RETRIES)
 
     content = [{"type": "text", "text": prompt}]
     content += [{"type": "image_url", "image_url": {"url": url}} for url in image_urls]
@@ -513,7 +533,7 @@ def _chat(
     if providers:
         prefs["only"] = providers
     extra_body = {"provider": prefs} if base_url == OPENROUTER_BASE_URL else {}
-    client = OpenAI(base_url=base_url, api_key=api_key, timeout=60.0, max_retries=MAX_RETRIES)
+    client = _openai(base_url=base_url, api_key=api_key, timeout=60.0, max_retries=MAX_RETRIES)
     try:
         return _one_answer(client, model, content, schema, extra_body)
     except ValueError as exc:
@@ -624,7 +644,7 @@ def upload_reference(image_bytes: bytes) -> str:
 
 
 def _fal() -> fal_client.SyncClient:
-    return fal_client.SyncClient(key=settings.fal_key)
+    return _job_client(("fal", settings.fal_key), lambda: fal_client.SyncClient(key=settings.fal_key))
 
 
 # Every style preset used to end "no speech bubbles, no captions, no lettering"
@@ -1131,7 +1151,7 @@ _GUARD_SYSTEM = (
 
 def classify_text_primary(text: str) -> tuple[bool, list[str]]:
     """Primary text guard via OpenRouter (ADR-032). Returns (is_safe, categories)."""
-    client = OpenAI(base_url=OPENROUTER_BASE_URL, api_key=settings.openrouter_api_key, timeout=30.0, max_retries=MAX_RETRIES)
+    client = _openai(base_url=OPENROUTER_BASE_URL, api_key=settings.openrouter_api_key, timeout=30.0, max_retries=MAX_RETRIES)
     with _timed_call("text_moderation_primary", settings.moderation_primary_model):
         completion = client.chat.completions.create(
             model=settings.moderation_primary_model,
@@ -1150,7 +1170,7 @@ def classify_text_backstop(text: str) -> tuple[bool, list[str]]:
         "If unsafe, list violated categories on the next line.\n\n"
         f"Text: {text}"
     )
-    client = OpenAI(base_url=OPENROUTER_BASE_URL, api_key=settings.openrouter_api_key, timeout=30.0, max_retries=MAX_RETRIES)
+    client = _openai(base_url=OPENROUTER_BASE_URL, api_key=settings.openrouter_api_key, timeout=30.0, max_retries=MAX_RETRIES)
     with _timed_call("text_moderation_backstop", settings.moderation_backstop_model):
         completion = client.chat.completions.create(
             model=settings.moderation_backstop_model,
