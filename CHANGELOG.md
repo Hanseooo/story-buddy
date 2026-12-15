@@ -16,7 +16,7 @@ instead of repeating it.
 
 ## Run timing, part 1: measure a story's time · 2026-12-15
 
-Branch `feat/run-timing-measurement`, PR number pending. Spec `docs/specs/run-timing.md` (US-01 to
+Branch `feat/run-timing-measurement`, PR #150. Spec `docs/specs/run-timing.md` (US-01 to
 US-03), plan `docs/specs/plans/2026-12-15-run-timing-measurement.md`.
 
 **Deploy:** backend and worker only. No migration. Rollback: redeploy the previous worker.
