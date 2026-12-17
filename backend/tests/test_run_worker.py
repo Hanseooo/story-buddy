@@ -141,8 +141,34 @@ def test_the_forking_worker_installs_the_hard_deadline():
 def test_main_installs_the_reporting_worker_off_win32():
     with patch("worker.run_worker.sys.platform", "linux"), \
          patch("worker.run_worker.Redis"), patch("worker.run_worker.Queue"), \
-         patch("worker.run_worker._ReportingWorker") as worker_class:
+         patch("worker.run_worker._ReportingWorker") as worker_class, \
+         patch("worker.run_worker.preload") as preload:
         main()
+
+    preload.assert_called_once_with()
 
     worker_class.assert_called_once()
     worker_class.return_value.work.assert_called_once()
+
+
+def test_preload_loads_the_pipeline_and_redaction_model_and_opens_nothing():
+    """AC-13: loaded once in the parent before RQ forks a horse per job. Nothing that holds a
+    connection or a thread may exist before the fork, so threads and the Supabase cache are pinned."""
+    import sys
+    import threading
+
+    import providers
+    from app.db import get_supabase_client
+    from worker import run_worker
+
+    providers._presidio.cache_clear()
+    threads = set(threading.enumerate())
+    supabase_clients = get_supabase_client.cache_info().currsize
+
+    run_worker.preload()
+
+    assert "worker.run_job" in sys.modules
+    assert providers._presidio.cache_info().currsize == 1
+    assert set(threading.enumerate()) == threads
+    assert get_supabase_client.cache_info().currsize == supabase_clients
+    assert providers._job_state.get() is None

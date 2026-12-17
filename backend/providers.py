@@ -10,12 +10,13 @@ import logging
 import math
 import random
 import re
+import threading
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache, wraps
 from typing import Callable, Generic, Literal, TypeVar
 from urllib.parse import urlsplit
@@ -45,6 +46,8 @@ def check_generation_fence() -> None:
 @dataclass
 class _JobState:
     job_id: str
+    clients: dict = field(default_factory=dict)
+    images: dict[str, bytes] = field(default_factory=dict)
 
 
 _job_state: ContextVar[_JobState | None] = ContextVar("job_state", default=None)
@@ -59,6 +62,38 @@ def job_scope(job_id: str):
         yield
     finally:
         _job_state.reset(token)
+
+
+def _job_client(key: tuple, build: Callable[[], object]):
+    """Inside a job scope, one client per key for the whole job (run-timing spec AC-14). Outside,
+    a new one per call as before, so tests that patch a client class per test never share one."""
+    state = _job_state.get()
+    if state is None:
+        return build()
+    client = state.clients.get(key)
+    if client is None:
+        # Two threads may both build; `setdefault` keeps one and the other is dropped unused.
+        client = state.clients.setdefault(key, build())
+    return client
+
+
+def remember_image(path: str, data: bytes) -> None:
+    """Keep the bytes this job uploaded or downloaded at `path`, so judging does not download them
+    again (run-timing spec AC-15). A later write to the same path replaces them. No-op outside a job."""
+    state = _job_state.get()
+    if state is not None:
+        state.images[path] = data
+
+
+def remembered_image(path: str) -> bytes | None:
+    state = _job_state.get()
+    return None if state is None else state.images.get(path)
+
+
+def _openai(**options) -> OpenAI:
+    # repr: `httpx.Timeout` is not hashable. The key is never logged.
+    key = ("openai", *sorted((name, repr(value)) for name, value in options.items()))
+    return _job_client(key, lambda: OpenAI(**options))
 
 
 def job_scoped(entry):
@@ -362,7 +397,7 @@ def _qwen_judge(choice: str, content, schema: type[T]) -> T:
     if not settings.qwen_judge_base_url:
         # The SDK reads a None base URL as api.openai.com. Raise so the caller falls back.
         raise RuntimeError("qwen_judge_base_url is not set; the Qwen judge is not configured")
-    client = OpenAI(
+    client = _openai(
         base_url=settings.qwen_judge_base_url,
         api_key=settings.qwen_judge_api_key,
         timeout=httpx.Timeout(QWEN_JUDGE_TIMEOUT_SECONDS, connect=QWEN_JUDGE_CONNECT_TIMEOUT_SECONDS),
@@ -407,7 +442,7 @@ def judge_with_metadata(
     if providers_list:
         prefs["only"] = providers_list
     extra_body = {"provider": prefs} if base_url == OPENROUTER_BASE_URL else {}
-    client = OpenAI(base_url=base_url, api_key=api_key, timeout=60.0, max_retries=MAX_RETRIES)
+    client = _openai(base_url=base_url, api_key=api_key, timeout=60.0, max_retries=MAX_RETRIES)
 
     content = [{"type": "text", "text": prompt}]
     content += [{"type": "image_url", "image_url": {"url": url}} for url in image_urls]
@@ -513,7 +548,7 @@ def _chat(
     if providers:
         prefs["only"] = providers
     extra_body = {"provider": prefs} if base_url == OPENROUTER_BASE_URL else {}
-    client = OpenAI(base_url=base_url, api_key=api_key, timeout=60.0, max_retries=MAX_RETRIES)
+    client = _openai(base_url=base_url, api_key=api_key, timeout=60.0, max_retries=MAX_RETRIES)
     try:
         return _one_answer(client, model, content, schema, extra_body)
     except ValueError as exc:
@@ -624,7 +659,7 @@ def upload_reference(image_bytes: bytes) -> str:
 
 
 def _fal() -> fal_client.SyncClient:
-    return fal_client.SyncClient(key=settings.fal_key)
+    return _job_client(("fal", settings.fal_key), lambda: fal_client.SyncClient(key=settings.fal_key))
 
 
 # Every style preset used to end "no speech bubbles, no captions, no lettering"
@@ -708,6 +743,17 @@ def is_fal_content_flag(error: BaseException) -> bool:
 CONTENT_FLAG_ATTEMPTS = 3
 
 
+# Draws for different characters run on separate threads (run-timing spec AC-18). A sink checks a
+# limit and then counts; holding this lock around each event makes that one step, so concurrent
+# draws can never start more than the limit allows. Never held while drawing.
+_sink_lock = threading.Lock()
+
+
+def _to_sink(sink: Callable[[str], None], event: str) -> None:
+    with _sink_lock:
+        sink(event)
+
+
 def _run_fal(endpoint: str, arguments: dict, seed: int | None) -> bytes:
     if seed is not None:
         arguments = {**arguments, "seed": seed}
@@ -715,7 +761,7 @@ def _run_fal(endpoint: str, arguments: dict, seed: int | None) -> bytes:
     for attempt in range(1, CONTENT_FLAG_ATTEMPTS + 1):
         check_generation_fence()
         if sink:
-            sink("attempted")
+            _to_sink(sink, "attempted")
         record = _call_record.get()
         if record is not None:
             # A re-ask is a new draw: the line reports the draw that was kept, not a mix.
@@ -746,10 +792,10 @@ def _run_fal(endpoint: str, arguments: dict, seed: int | None) -> bytes:
         except Exception as error:
             if not is_fal_content_flag(error):
                 if sink:
-                    sink("failed_uncertain")
+                    _to_sink(sink, "failed_uncertain")
                 raise
             if sink:
-                sink("failed")
+                _to_sink(sink, "failed")
             if attempt == CONTENT_FLAG_ATTEMPTS or _generation_fence.get() is not None:
                 raise
             _log.warning(
@@ -760,7 +806,7 @@ def _run_fal(endpoint: str, arguments: dict, seed: int | None) -> bytes:
             _note_retry()
             continue
         if sink:
-            sink("completed")
+            _to_sink(sink, "completed")
         check_generation_fence()
         return contents
     raise AssertionError("unreachable")
@@ -1131,7 +1177,7 @@ _GUARD_SYSTEM = (
 
 def classify_text_primary(text: str) -> tuple[bool, list[str]]:
     """Primary text guard via OpenRouter (ADR-032). Returns (is_safe, categories)."""
-    client = OpenAI(base_url=OPENROUTER_BASE_URL, api_key=settings.openrouter_api_key, timeout=30.0, max_retries=MAX_RETRIES)
+    client = _openai(base_url=OPENROUTER_BASE_URL, api_key=settings.openrouter_api_key, timeout=30.0, max_retries=MAX_RETRIES)
     with _timed_call("text_moderation_primary", settings.moderation_primary_model):
         completion = client.chat.completions.create(
             model=settings.moderation_primary_model,
@@ -1150,7 +1196,7 @@ def classify_text_backstop(text: str) -> tuple[bool, list[str]]:
         "If unsafe, list violated categories on the next line.\n\n"
         f"Text: {text}"
     )
-    client = OpenAI(base_url=OPENROUTER_BASE_URL, api_key=settings.openrouter_api_key, timeout=30.0, max_retries=MAX_RETRIES)
+    client = _openai(base_url=OPENROUTER_BASE_URL, api_key=settings.openrouter_api_key, timeout=30.0, max_retries=MAX_RETRIES)
     with _timed_call("text_moderation_backstop", settings.moderation_backstop_model):
         completion = client.chat.completions.create(
             model=settings.moderation_backstop_model,

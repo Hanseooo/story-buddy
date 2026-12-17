@@ -929,7 +929,9 @@ def test_char_bible_bumps_image_count_by_the_draws_made_and_preserves_the_rest_o
         cost=Cost(image_count=4, regen_count=2, usd_estimate=1.25),
     )
 
-    with patch("pipeline.char_bible.mint_reference", side_effect=[_minted(draws=3), _minted(draws=2)]):
+    draws = {"c0": 3, "c1": 2}
+    with patch("pipeline.char_bible.mint_reference",
+               side_effect=lambda *args, **kwargs: _minted(draws=draws[args[4]])):
         result = char_bible(state)
 
     assert result["cost"].image_count == 4 + 3 + 2
@@ -1791,3 +1793,123 @@ def test_a_teacher_replacement_of_a_held_pencil_result_reruns_the_same_edit():
     assert (result["cost"].image_count, result["cost"].ref_retry_count, result["cost"].ref_mod_retry_count) == (3, 1, 1)
     assert (result["pencil_uses"][0].after_path, result["pencil_uses"][0].choice) == ("story-1/ref-c0-3.png", None)
     assert c0.child_changes == ["blue hair"]   # the keep is asked again, so its change is withdrawn until then
+
+
+# --- references for different characters drawn together (run-timing spec AC-17, AC-21, AC-22) ---
+
+
+def _two_species() -> StoryMemory:
+    return _state([
+        Character(char_id="c0", name="Rex", description=CharacterDescription(species="walrus")),
+        Character(char_id="c1", name="Tom", description=CharacterDescription(species="pelican")),
+    ])
+
+
+def _char_of(prompt: str) -> str:
+    return "c0" if "walrus" in prompt else "c1"
+
+
+def _drawn(images: list[str]) -> str:
+    import base64
+    return base64.b64decode(images[0].split(",", 1)[1]).decode()
+
+
+def test_together_each_character_draws_its_references_in_order_at_the_same_time():
+    import threading
+    barrier = threading.Barrier(2, timeout=2)
+    events = {"c0": [], "c1": []}
+
+    def draw(prompt, **kwargs):
+        char = _char_of(prompt)
+        n = sum(e.startswith("draw") for e in events[char]) + 1
+        events[char].append(f"draw {n}")
+        if n == 1:
+            barrier.wait()
+        return f"{char}-{n}".encode()
+
+    def judge(prompt, images, schema, **kwargs):
+        char, n = _drawn(images).split("-")
+        events[char].append(f"judge {n}")
+        return _verdict(_drawn(images) != "c0-1")
+
+    with patch("pipeline.char_bible.text_to_image", side_effect=draw), \
+         patch("pipeline.char_bible.judge", side_effect=judge), \
+         patch("pipeline.char_bible.get_supabase_client", return_value=MagicMock()):
+        result = char_bible(_two_species())
+
+    assert events == {"c0": ["draw 1", "judge 1", "draw 2", "judge 2"], "c1": ["draw 1", "judge 1"]}
+    assert {c.char_id: c.canonical_ref_image for c in result["characters"]} == {
+        "c0": "story-1/ref-c0-1.png", "c1": "story-1/ref-c1-1.png"}
+    assert result["cost"].image_count == 3
+
+
+def test_together_a_failed_draw_fails_the_job_only_after_the_other_draw_is_counted():
+    import threading
+    import time
+
+    import providers
+    finished = threading.Event()
+    events: list[str] = []
+
+    def subscribe(endpoint, arguments, **kwargs):
+        if "pelican" in arguments["prompt"]:
+            raise RuntimeError("fal 503")
+        time.sleep(0.2)
+        finished.set()
+        return {"images": [{"url": "https://fal.test/c0.png"}]}
+
+    fal = MagicMock()
+    fal.subscribe.side_effect = subscribe
+    token = providers._fal_event_sink.set(events.append)
+    try:
+        with patch("providers._fal", return_value=fal), \
+             patch("providers.httpx.get", return_value=MagicMock(content=b"png-bytes")), \
+             patch("pipeline.char_bible.judge", return_value=_verdict(True)), \
+             patch("pipeline.char_bible.get_supabase_client", return_value=MagicMock()):
+            with pytest.raises(RuntimeError, match="fal 503"):
+                char_bible(_two_species())
+            assert finished.is_set()
+    finally:
+        providers._fal_event_sink.reset(token)
+
+    assert sorted(events) == ["attempted", "attempted", "completed", "failed_uncertain"]
+
+
+def test_together_a_stale_job_starts_no_further_draw():
+    """Edge case 'job goes stale during concurrent calls': the fence reaches both threads."""
+    import threading
+
+    import providers
+
+    class Stale(BaseException):
+        pass
+
+    stale = threading.Event()
+    barrier = threading.Barrier(2, timeout=2)
+
+    def fence():
+        if stale.is_set():
+            raise Stale()
+
+    def subscribe(endpoint, arguments, **kwargs):
+        barrier.wait()
+        if "walrus" in arguments["prompt"]:
+            stale.set()
+        else:
+            stale.wait(2)
+        return {"images": [{"url": "https://fal.test/a.png"}]}
+
+    fal = MagicMock()
+    fal.subscribe.side_effect = subscribe
+    token = providers._generation_fence.set(fence)
+    try:
+        with patch("providers._fal", return_value=fal), \
+             patch("providers.httpx.get", return_value=MagicMock(content=b"png-bytes")), \
+             patch("pipeline.char_bible.judge", return_value=_verdict(False)), \
+             patch("pipeline.char_bible.get_supabase_client", return_value=MagicMock()):
+            with pytest.raises(Stale):
+                char_bible(_two_species())
+    finally:
+        providers._generation_fence.reset(token)
+
+    assert fal.subscribe.call_count == 2

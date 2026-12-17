@@ -81,13 +81,36 @@ def _supabase_returning_path_bytes() -> MagicMock:
 
 # --- judge_attempt (providers.judge + Supabase mocked) ---
 
+def _data_uri_of(data: bytes) -> str:
+    return "data:image/png;base64," + base64.b64encode(data).decode()
+
+
+_CLEAN = SceneConstraintVerdict(differences_observed="none", contradictions=[])
+
+
+def _keyed_judge(identity_by_ref: dict, composition=_CLEAN):
+    """Answers by schema and by the reference image it was shown, never by call order. A value
+    that is an exception is raised."""
+    def answer(prompt, images, schema, **kwargs):
+        value = composition if schema is SceneConstraintVerdict else identity_by_ref[images[0]]
+        if isinstance(value, BaseException):
+            raise value
+        return value
+    return answer
+
+
+def _downloaded(fake: MagicMock) -> list[str]:
+    return [c.args[0] for c in fake.storage.from_.return_value.download.call_args_list]
+
+
 def test_judge_attempt_makes_one_call_per_subject_with_its_own_reference_first():
     """Spec §6 + invariant 5: one call per character, `[reference, scene]` in that order."""
     fake = _supabase_returning_path_bytes()
     clean = SceneConstraintVerdict(differences_observed="none", contradictions=[])
 
     with patch("pipeline.consistency_check.get_supabase_client", return_value=fake), \
-         patch("pipeline.consistency_check.judge", side_effect=[_verdict(), _verdict(), clean]) as judge_mock:
+         patch("pipeline.consistency_check.judge", side_effect=_keyed_judge(
+             {_uri("job-1/ref-c0.png"): _verdict(), _uri("job-1/ref-c1.png"): _verdict()}, clean)) as judge_mock:
         verdicts, composition = judge_attempt(
             "job-1/s0.png",
             [("the dog", "job-1/ref-c0.png"), ("the cat", "job-1/ref-c1.png")],
@@ -97,9 +120,11 @@ def test_judge_attempt_makes_one_call_per_subject_with_its_own_reference_first()
     assert len(verdicts) == 2
     assert composition == clean
     assert judge_mock.call_count == 3
-    assert judge_mock.call_args_list[0].args[1] == [_uri("job-1/ref-c0.png"), _uri("job-1/s0.png")]
-    assert judge_mock.call_args_list[1].args[1] == [_uri("job-1/ref-c1.png"), _uri("job-1/s0.png")]
-    assert judge_mock.call_args_list[2].args[1] == [_uri("job-1/s0.png")]
+    assert sorted(c.args[1] for c in judge_mock.call_args_list) == sorted([
+        [_uri("job-1/ref-c0.png"), _uri("job-1/s0.png")],
+        [_uri("job-1/ref-c1.png"), _uri("job-1/s0.png")],
+        [_uri("job-1/s0.png")],
+    ])
 
 
 def test_judge_attempt_shows_the_judge_base64_never_a_url():
@@ -108,7 +133,8 @@ def test_judge_attempt_shows_the_judge_base64_never_a_url():
     clean = SceneConstraintVerdict(differences_observed="none", contradictions=[])
 
     with patch("pipeline.consistency_check.get_supabase_client", return_value=fake), \
-         patch("pipeline.consistency_check.judge", side_effect=[_verdict(), clean]) as judge_mock:
+         patch("pipeline.consistency_check.judge",
+               side_effect=_keyed_judge({_uri("job-1/ref-c0.png"): _verdict()}, clean)) as judge_mock:
         judge_attempt("job-1/s0.png", [("the dog", "job-1/ref-c0.png")], "prompt")
 
     for call in judge_mock.call_args_list:
@@ -216,7 +242,7 @@ def test_identity_failure_does_not_erase_a_clean_composition_result():
     clean = SceneConstraintVerdict(differences_observed="none", contradictions=[])
     with patch("pipeline.consistency_check.get_supabase_client") as db, patch(
         "pipeline.consistency_check.judge",
-        side_effect=[RuntimeError("identity unavailable"), clean],
+        side_effect=_keyed_judge({_data_uri_of(b"png"): RuntimeError("identity unavailable")}, clean),
     ):
         db.return_value.storage.from_.return_value.download.return_value = b"png"
         identity, composition = judge_attempt(
@@ -236,7 +262,7 @@ def test_composition_failure_does_not_erase_identity_results():
     )
     with patch("pipeline.consistency_check.get_supabase_client") as db, patch(
         "pipeline.consistency_check.judge",
-        side_effect=[identity_verdict, RuntimeError("composition unavailable")],
+        side_effect=_keyed_judge({_data_uri_of(b"png"): identity_verdict}, RuntimeError("composition unavailable")),
     ):
         db.return_value.storage.from_.return_value.download.return_value = b"png"
         identity, composition = judge_attempt(
@@ -1464,6 +1490,12 @@ def _routes(qwen_parse, gemma_identity=None):
     return factory, sent
 
 
+def _identity_then_constraint(sent: list) -> list:
+    """Identity and constraint calls run together, so only each one's own order is defined."""
+    return ([r for r in sent if r[2] is SceneVerdict]
+            + [r for r in sent if r[2] is SceneConstraintVerdict])
+
+
 def _qwen_answers(**kwargs):
     return _completion(_verdict(True, differences="qwen looked"))
 
@@ -1485,7 +1517,7 @@ def test_a_qwen_book_has_its_identity_answered_by_qwen_and_its_constraints_by_op
         result = _check(_qwen_state(), factory)
 
     attempt = result["scenes"][0].attempts[-1]
-    assert sent == [
+    assert _identity_then_constraint(sent) == [
         (_QWEN_URL, "seed2_checkpoint140", SceneVerdict),
         (_OPENROUTER_URL, _GEMMA, SceneConstraintVerdict),
     ]
@@ -1519,7 +1551,7 @@ def test_a_failed_qwen_call_is_answered_by_gemma_and_recorded(judge_settings, ca
         result = _check(_qwen_state(), factory)
 
     attempt = result["scenes"][0].attempts[-1]
-    assert sent == [
+    assert _identity_then_constraint(sent) == [
         (_QWEN_URL, "seed2_checkpoint140", SceneVerdict),
         (_OPENROUTER_URL, _GEMMA, SceneVerdict),
         (_OPENROUTER_URL, _GEMMA, SceneConstraintVerdict),
@@ -1556,7 +1588,7 @@ def test_a_gemma_book_gets_no_extra_identity_attempt(judge_settings):
     factory, sent = _routes(_qwen_answers, gemma_identity=RuntimeError("openrouter 500"))
     result = _check(_state_with_attempt(), factory)
 
-    assert sent == [
+    assert _identity_then_constraint(sent) == [
         (_OPENROUTER_URL, _GEMMA, SceneVerdict),
         (_OPENROUTER_URL, _GEMMA, SceneConstraintVerdict),
     ]
@@ -1583,5 +1615,173 @@ def test_a_later_attempt_resumed_from_a_checkpoint_keeps_the_books_choice(judge_
     factory, sent = _routes(_qwen_answers)
     result = _check(resumed, factory)
 
-    assert sent[0] == (_QWEN_URL, "Qwen/Qwen3.5-9B", SceneVerdict)
+    assert _identity_then_constraint(sent)[0] == (_QWEN_URL, "Qwen/Qwen3.5-9B", SceneVerdict)
     assert result["scenes"][0].attempts[-1].identity_checks["c0"].judge_model == "Qwen/Qwen3.5-9B"
+
+
+# --- images the job already holds (run-timing spec AC-15) ----------------------------------------
+
+
+def test_remember_judges_held_images_without_downloading():
+    import providers
+    fake = _supabase_returning_path_bytes()
+    judge = _keyed_judge({_data_uri_of(b"ref"): _verdict()})
+    with patch("pipeline.consistency_check.get_supabase_client", return_value=fake), \
+         patch("pipeline.consistency_check.judge", side_effect=judge) as judge_mock, \
+         providers.job_scope("job-1"):
+        providers.remember_image("job-1/s0-1.png", b"scene")
+        providers.remember_image("job-1/ref-c0.png", b"ref")
+        identity, _ = judge_attempt("job-1/s0-1.png", [("Ana", "job-1/ref-c0.png")], "p")
+
+    assert _downloaded(fake) == []
+    assert identity == _by_gemma([_verdict()])
+    identity_calls = [c for c in judge_mock.call_args_list if c.args[2] is SceneVerdict]
+    assert [c.args[1] for c in identity_calls] == [[_data_uri_of(b"ref"), _data_uri_of(b"scene")]]
+
+
+def test_remember_downloads_a_reference_once_per_job():
+    import providers
+    fake = _supabase_returning_path_bytes()
+    judge = _keyed_judge({_uri("job-1/ref-c0.png"): _verdict()})
+    with patch("pipeline.consistency_check.get_supabase_client", return_value=fake), \
+         patch("pipeline.consistency_check.judge", side_effect=judge), \
+         providers.job_scope("job-1"):
+        judge_attempt("job-1/s0-1.png", [("Ana", "job-1/ref-c0.png")], "p")
+        judge_attempt("job-1/s0-2.png", [("Ana", "job-1/ref-c0.png")], "p")
+
+    assert _downloaded(fake).count("job-1/ref-c0.png") == 1
+
+
+def test_remember_never_serves_an_earlier_draw():
+    import providers
+    fake = _supabase_returning_path_bytes()
+    with patch("pipeline.consistency_check.get_supabase_client", return_value=fake), \
+         patch("pipeline.consistency_check.judge", side_effect=_keyed_judge({})) as judge_mock, \
+         providers.job_scope("job-1"):
+        providers.remember_image("job-1/s0-1.png", b"first")
+        providers.remember_image("job-1/s0-1.png", b"second")
+        judge_attempt("job-1/s0-1.png", [], "p")
+        providers.remember_image("job-1/s0-1.png", b"one")
+        judge_attempt("job-1/s0-2.png", [], "p")
+
+    shown = [c.args[1] for c in judge_mock.call_args_list]
+    assert shown == [[_data_uri_of(b"second")], [_uri("job-1/s0-2.png")]]
+    assert _downloaded(fake) == ["job-1/s0-2.png"]
+
+
+def test_remember_does_nothing_outside_a_job():
+    import providers
+    fake = _supabase_returning_path_bytes()
+    judge = _keyed_judge({_uri("job-1/ref-c0.png"): _verdict()})
+    with patch("pipeline.consistency_check.get_supabase_client", return_value=fake), \
+         patch("pipeline.consistency_check.judge", side_effect=judge):
+        providers.remember_image("job-1/s0-1.png", b"scene")
+        judge_attempt("job-1/s0-1.png", [("Ana", "job-1/ref-c0.png")], "p")
+        judge_attempt("job-1/s0-1.png", [("Ana", "job-1/ref-c0.png")], "p")
+
+    assert providers.remembered_image("job-1/s0-1.png") is None
+    assert _downloaded(fake) == ["job-1/s0-1.png", "job-1/ref-c0.png"] * 2
+
+
+# --- identity and scene-constraint checks together (run-timing spec AC-19 to AC-21) -------------
+
+
+def test_together_identity_and_constraint_checks_run_at_the_same_time():
+    import threading
+    barrier = threading.Barrier(3, timeout=2)
+    keyed = _keyed_judge({_uri("job-1/ref-c0.png"): _verdict(differences="dog"),
+                          _uri("job-1/ref-c1.png"): _verdict(differences="cat")})
+
+    def judge(*args, **kwargs):
+        barrier.wait()
+        return keyed(*args, **kwargs)
+
+    with patch("pipeline.consistency_check.get_supabase_client", return_value=_supabase_returning_path_bytes()), \
+         patch("pipeline.consistency_check.judge", side_effect=judge):
+        identity, composition = judge_attempt(
+            "job-1/s0.png", [("the dog", "job-1/ref-c0.png"), ("the cat", "job-1/ref-c1.png")], "p")
+
+    assert identity == _by_gemma([_verdict(differences="dog"), _verdict(differences="cat")])
+    assert composition == _CLEAN
+
+
+_TWO = [("Ana", "job-1/ref-c0.png"), ("Bo", "job-1/ref-c1.png")]
+
+
+def _judged(judge) -> tuple:
+    with patch("pipeline.consistency_check.get_supabase_client", return_value=_supabase_returning_path_bytes()), \
+         patch("pipeline.consistency_check.judge", side_effect=judge):
+        return judge_attempt("job-1/s0-1.png", _TWO, "p")
+
+
+def test_together_one_failed_identity_call_leaves_identity_unchecked_and_keeps_composition():
+    identity, composition = _judged(_keyed_judge({
+        _uri("job-1/ref-c0.png"): RuntimeError("identity unavailable"),
+        _uri("job-1/ref-c1.png"): _verdict(differences="Bo"),
+    }))
+    assert identity is None
+    assert composition == _CLEAN
+
+
+def test_together_failed_composition_keeps_identities_in_subject_order():
+    identity, composition = _judged(_keyed_judge({
+        _uri("job-1/ref-c0.png"): _verdict(differences="Ana"),
+        _uri("job-1/ref-c1.png"): _verdict(differences="Bo"),
+    }, RuntimeError("composition unavailable")))
+    assert identity == _by_gemma([_verdict(differences="Ana"), _verdict(differences="Bo")])
+    assert composition is None
+
+
+def test_together_a_qwen_failure_falls_back_to_gemma_for_that_subject_only(judge_settings):
+    def judge(prompt, images, schema, choice=None, **kwargs):
+        if schema is SceneConstraintVerdict:
+            return _CLEAN
+        if choice == "qwen_finetuned" and images[0] == _uri("job-1/ref-c0.png"):
+            raise TimeoutError("qwen did not answer")
+        return _verdict(differences=f"{images[0][-8:]} by {choice or 'gemma'}")
+
+    with patch("pipeline.consistency_check.get_supabase_client", return_value=_supabase_returning_path_bytes()), \
+         patch("pipeline.consistency_check.judge", side_effect=judge):
+        identity, _ = judge_attempt("job-1/s0-1.png", _TWO, "p", judge_choice="qwen_finetuned")
+
+    assert identity == [
+        (_verdict(differences=f"{_uri('job-1/ref-c0.png')[-8:]} by gemma"), _GEMMA),
+        (_verdict(differences=f"{_uri('job-1/ref-c1.png')[-8:]} by qwen_finetuned"), "seed2_checkpoint140"),
+    ]
+
+
+def test_together_the_same_answers_give_the_same_attempt():
+    state = _state(
+        [_scene_with_attempt(characters_present=["c0", "c1"])],
+        [_char("c0", "Ana", "job-1/ref-c0.png"), _char("c1", "Bo", "job-1/ref-c1.png")],
+    )
+    judge = _keyed_judge({
+        _uri("job-1/ref-c0.png"): _verdict(False, reasons=[FailureReason.wrong_colour], differences="Ana"),
+        _uri("job-1/ref-c1.png"): _verdict(False, reasons=[FailureReason.wrong_species], differences="Bo"),
+    })
+    attempts = []
+    for _ in range(2):
+        with patch("pipeline.consistency_check.get_supabase_client", return_value=_supabase_returning_path_bytes()), \
+             patch("pipeline.consistency_check.judge", side_effect=judge):
+            attempts.append(consistency_check(state)["scenes"][0].attempts[-1])
+
+    assert attempts[0] == attempts[1]
+    assert attempts[0].passed is False
+    assert attempts[0].failure_reasons == [FailureReason.wrong_colour, FailureReason.wrong_species]
+    assert attempts[0].vlm_verdict.differences_observed == "Ana: Ana\nBo: Bo"
+
+
+def test_together_every_judge_call_logs_the_job_id(caplog, judge_settings):
+    """AC-22: timing lines from the added threads still carry the job."""
+    import providers
+    caplog.set_level(logging.INFO, logger="providers")
+    factory, _ = _routes(_qwen_answers)
+    with patch("providers.OpenAI", side_effect=factory), \
+         patch("pipeline.consistency_check.get_supabase_client", return_value=_supabase_returning_path_bytes()), \
+         providers.job_scope("job-7"):
+        judge_attempt("job-7/s0-1.png", [("Ana", "job-7/ref-c0.png"), ("Bo", "job-7/ref-c1.png")], "p")
+
+    lines = [r.getMessage() for r in caplog.records
+             if r.name == "providers" and r.getMessage().startswith("provider_call")]
+    assert len(lines) == 3
+    assert all("job_id=job-7 " in line and "kind=judge " in line for line in lines)

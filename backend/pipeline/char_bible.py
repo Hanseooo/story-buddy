@@ -23,6 +23,8 @@ series restarts at JUDGE_PROMPT_VERSION 3.
 """
 import base64
 import logging
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 
 from app.config import check_image_budget, settings
 from app.db import get_supabase_client
@@ -31,7 +33,7 @@ from contracts.story_memory import (
 )
 from pipeline.prompt_optimizer import filtered_description
 from pipeline.reveal import MAX_RETRY_TAPS, has_versions
-from providers import edit_image, get_signed_url, is_fal_content_flag, judge, text_to_image
+from providers import edit_image, get_signed_url, is_fal_content_flag, judge, remember_image, text_to_image
 
 log = logging.getLogger(__name__)
 
@@ -266,6 +268,7 @@ def _upload(image: bytes, story_id: str, char_id: str, n: int | str) -> str:
     get_supabase_client().storage.from_(BUCKET).upload(
         path, image, {"content-type": "image/png", "upsert": "true"}
     )
+    remember_image(path, image)
     return path
 
 
@@ -658,18 +661,27 @@ def char_bible(state: StoryMemory) -> dict:
     # ADR-082 Decision 1 (AC-02): the initial mint's unchosen draws are already paid for, so a
     # feature job keeps them, unreviewed; they are moderated only if the child opens them.
     keep = has_versions(state) and not was_flagged
-    unchosen: dict[str, list[tuple[str, RefVerdict]]] = {}
+    unchosen: dict[str, list[tuple[str, RefVerdict]]] = {c.char_id: [] for c in selected} if keep else {}
+
+    def draw(character: Character) -> tuple[str, RefVerdict | None, int]:
+        if character.char_id in replayed:
+            return (*_redraw_recorded(state, character, n), 1)
+        return mint_reference(
+            character.description, character.name, style_fragment, state.story_id,
+            character.char_id, n=n, unchosen=unchosen[character.char_id] if keep else None,
+        )
+
+    # Different characters share nothing, so their draws run together (run-timing spec AC-17);
+    # one character's redraws stay in order inside its own call. Each call gets its own copy of
+    # the context, so the fence, the fal event sink and the job scope reach it. Leaving the `with`
+    # waits for every draw, so a paid draw still running is counted before any failure is raised,
+    # and the first failure in `selected` order is the one raised, as serial drawing raised it.
+    with ThreadPoolExecutor(max_workers=len(selected)) as pool:
+        futures = [pool.submit(copy_context().run, draw, c) for c in selected]
     minted: dict[str, tuple[str, RefVerdict | None]] = {}
     draws_made = 0
-    for character in selected:
-        if character.char_id in replayed:
-            path, verdict = _redraw_recorded(state, character, n)
-            draws = 1
-        else:
-            path, verdict, draws = mint_reference(
-                character.description, character.name, style_fragment, state.story_id,
-                character.char_id, n=n, unchosen=unchosen.setdefault(character.char_id, []) if keep else None,
-            )
+    for character, future in zip(selected, futures):
+        path, verdict, draws = future.result()
         minted[character.char_id] = (path, verdict)
         draws_made += draws
 

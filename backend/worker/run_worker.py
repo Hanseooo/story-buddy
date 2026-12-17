@@ -135,8 +135,19 @@ class _ReportingWorker(Worker):
         _report_failed(job, exc_string)
 
 
+def preload() -> None:
+    """Load the pipeline and the redaction model in the parent, so each forked horse starts with
+    them instead of loading them per job (run-timing spec AC-13). It must open no connection and
+    start no thread: a fork copies neither safely."""
+    import providers
+    import worker.run_job  # noqa: F401
+
+    providers._presidio()
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
+    preload()
     connection = Redis.from_url(settings.redis_url)
     queue = Queue("storybook", connection=connection)
     worker_class = SimpleWorker if sys.platform == "win32" else _ReportingWorker

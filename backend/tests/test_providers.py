@@ -1810,3 +1810,80 @@ def test_provider_call_logging_failure_never_changes_the_result():
         result = providers.structured_text("prompt", _Caption)
 
     assert result == _Caption(caption="hi")
+
+
+# --- client reuse within a job (run-timing spec AC-14) -----------------------------------------
+
+
+def _answering_openai(mock_openai):
+    completions = mock_openai.return_value.chat.completions
+    completions.parse.return_value = _fake_completion(_Caption(caption="hi"))
+    completions.create.return_value.choices = [MagicMock(message=MagicMock(content="safe"))]
+
+
+def test_reuse_one_model_client_per_setting_inside_a_job():
+    with patch("providers.OpenAI") as mock_openai:
+        _answering_openai(mock_openai)
+        with providers.job_scope("job-1"):
+            providers.structured_text("prompt", _Caption)
+            providers.structured_text("prompt", _Caption)
+            providers.classify_text_primary("A dog runs.")
+
+    built = [(c.kwargs["timeout"], c.kwargs["max_retries"]) for c in mock_openai.call_args_list]
+    assert sorted(built) == [(30.0, providers.MAX_RETRIES), (60.0, providers.MAX_RETRIES)]
+
+
+def test_reuse_one_image_client_inside_a_job():
+    fal = MagicMock()
+    fal.subscribe.return_value = {"images": [{"url": "https://fal.test/a.png"}]}
+    with patch("providers.fal_client.SyncClient", return_value=fal) as sync_client, \
+         patch("providers.httpx.get", return_value=MagicMock(content=b"png-bytes")):
+        with providers.job_scope("job-1"):
+            providers.text_to_image("a dog")
+            providers.text_to_image("a cat")
+
+    assert sync_client.call_count == 1
+    assert fal.subscribe.call_count == 2
+
+
+def test_reuse_nothing_outside_a_job():
+    with patch("providers.OpenAI") as mock_openai:
+        _answering_openai(mock_openai)
+        providers.structured_text("prompt", _Caption)
+        providers.structured_text("prompt", _Caption)
+
+    assert mock_openai.call_count == 2
+
+
+def test_a_draw_limit_holds_when_two_threads_draw_at_once():
+    """AC-18: a sink that checks the limit and then counts (as the corpus sink does) must never let
+    two concurrent draws through a limit of one."""
+    from concurrent.futures import ThreadPoolExecutor
+    from contextvars import copy_context
+
+    class OverLimit(Exception):
+        pass
+
+    counted = [0]
+
+    def sink(event):
+        if event == "attempted":
+            if counted[0] >= 1:
+                raise OverLimit()
+            time.sleep(0.05)
+            counted[0] += 1
+
+    fal = MagicMock()
+    fal.subscribe.return_value = {"images": [{"url": "https://fal.test/a.png"}]}
+    token = providers._fal_event_sink.set(sink)
+    try:
+        with patch("providers._fal", return_value=fal), \
+             patch("providers.httpx.get", return_value=MagicMock(content=b"png-bytes")), \
+             ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(copy_context().run, providers.text_to_image, "a dog") for _ in range(2)]
+            outcomes = [type(f.exception()) for f in futures]
+    finally:
+        providers._fal_event_sink.reset(token)
+
+    assert fal.subscribe.call_count == 1
+    assert sorted(o.__name__ for o in outcomes) == ["NoneType", "OverLimit"]
